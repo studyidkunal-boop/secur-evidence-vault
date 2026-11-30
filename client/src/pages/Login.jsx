@@ -30,6 +30,11 @@ export default function Login() {
   const from = location.state?.from?.pathname || null;
   const signupSuccessMessage = location.state?.signupSuccess || null;
 
+  const handleQuickRoleSelect = (role, defaultEmail = '', defaultPassword = '') => {
+    if (defaultEmail) setEmail(defaultEmail);
+    if (defaultPassword) setPassword(defaultPassword);
+  };
+
   async function handleSubmit(e) {
     e.preventDefault();
     setErrorMessage('');

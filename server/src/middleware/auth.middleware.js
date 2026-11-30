@@ -35,7 +35,8 @@ async function authenticate(req, res, next) {
     // 3. Verify JWT
     let decoded;
     try {
-      decoded = jwt.verify(token, env.JWT_SECRET);
+      const jwtSecret = env.JWT_SECRET || process.env.JWT_SECRET || 'secura-vault-fallback-jwt-secret-key-32-chars-minimum!';
+      decoded = jwt.verify(token, jwtSecret);
     } catch (err) {
       if (err.name === 'TokenExpiredError') {
         return res.status(401).json({

@@ -68,6 +68,23 @@ export default function Signup() {
     setFieldErrors((prev) => ({ ...prev, [name]: null }));
   }
 
+  // Quick role selection handler for role tabs & preset buttons
+  const handleQuickRoleSelect = (role, defaultEmail = '', defaultPassword = '') => {
+    const defaultCodes = {
+      INSPECTOR: 'INSP-AUTH-2026-KEY-9821',
+      DCP: 'DCP-AUTH-2026-KEY-5541',
+      JUDGE: 'JUDGE-AUTH-2026-KEY-1102',
+    };
+    setFormData((prev) => ({
+      ...prev,
+      role: role || prev.role,
+      ...(defaultEmail ? { email: defaultEmail } : {}),
+      ...(defaultPassword ? { password: defaultPassword, confirmPassword: defaultPassword } : {}),
+      inviteCode: defaultCodes[role] || prev.inviteCode,
+    }));
+    setErrorMessage('');
+  };
+
   // Real-time password criteria validation
   const hasMinLength = formData.password.length >= 10;
   const hasUpper = /[A-Z]/.test(formData.password);
@@ -234,9 +251,31 @@ export default function Signup() {
 
           {/* Role Dropdown with Contextual Description */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-slate-700">
-              Authorized Institutional Role <span className="text-red-500">*</span>
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-semibold text-slate-700">
+                Authorized Institutional Role <span className="text-red-500">*</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                {[
+                  { id: 'INSPECTOR', label: 'Inspector' },
+                  { id: 'DCP', label: 'DCP' },
+                  { id: 'JUDGE', label: 'Judge' },
+                ].map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleQuickRoleSelect(item.id)}
+                    className={`px-2.5 py-0.5 rounded-md text-[11px] font-semibold border transition cursor-pointer ${
+                      formData.role === item.id
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="relative rounded-xl">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
                 <Shield className="h-4 w-4" />

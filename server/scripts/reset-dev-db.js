@@ -19,13 +19,25 @@ if (process.env.NODE_ENV === 'production') {
   process.exit(1);
 }
 
+let connStr = process.env.DATABASE_URL || '';
 const isSSL =
   process.env.DB_SSL === 'true' ||
   process.env.DB_SSL === '1' ||
-  process.env.NODE_ENV === 'production';
+  process.env.NODE_ENV === 'production' ||
+  connStr.includes('supabase');
+
+if (isSSL) {
+  try {
+    const urlObj = new URL(connStr);
+    urlObj.searchParams.delete('sslmode');
+    connStr = urlObj.toString();
+  } catch {
+    connStr = connStr.replace(/[?&]sslmode=[^&]+/g, '').replace(/\?$/, '');
+  }
+}
 
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
+  connectionString: connStr,
   ssl: isSSL ? { rejectUnauthorized: false } : false,
 });
 

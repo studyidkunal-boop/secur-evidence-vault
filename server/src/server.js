@@ -2,7 +2,7 @@ const http = require('http');
 const { Server } = require('socket.io');
 const app = require('./app');
 const env = require('./config/env');
-const { pool } = require('./db');
+const { pool, initDatabase } = require('./db');
 
 // 1. Create HTTP server wrapping Express app
 const server = http.createServer(app);
@@ -41,12 +41,13 @@ const httpServer = server.listen(env.PORT, async () => {
   console.log(`⚡ Socket.io Real-Time Engine Active`);
   console.log(`====================================================`);
 
-  // Optional: Verify DB connection on startup
+  // Auto-create tables & verify database schema on startup
   try {
     const res = await pool.query('SELECT NOW()');
     console.log(`📦 Database connection verified at: ${res.rows[0].now}`);
+    await initDatabase();
   } catch (err) {
-    console.warn(`⚠️ Warning: Database connection failed during startup (${err.message}). Check DATABASE_URL.`);
+    console.error(`⚠️ Warning: Database auto-init encountered an error (${err.message}). Check DATABASE_URL.`);
   }
 });
 

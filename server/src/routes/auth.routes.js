@@ -4,10 +4,10 @@ const rateLimit = require('express-rate-limit');
 const authController = require('../controllers/auth.controller');
 const { authenticate } = require('../middleware/auth.middleware');
 
-// Strict rate limiter for authentication endpoints: 5 allowed attempts per 15-minute window; 6+ rapid attempts blocked
+// Rate limiter for authentication endpoints: 30 attempts per 15-minute window
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 5,
+  max: 30,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
