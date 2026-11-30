@@ -71,26 +71,28 @@ async function uploadEvidence(req, res) {
       });
     }
 
-    // 2. Extract and strictly validate required legal seizure fields from req.body
-    const rawCategory = req.body.category;
-    const rawSeizureAddress = req.body.seizure_address;
-    const rawWitnessName = req.body.witness_name;
+    // 2. Extract, sanitize, and validate required legal seizure fields from req.body
+    let rawCategory = typeof req.body.category === 'string' ? req.body.category.trim() : '';
+    if (!rawCategory) {
+      rawCategory = 'Digital Device';
+    }
+    req.body.category = rawCategory;
 
-    if (!rawCategory || typeof rawCategory !== 'string' || !rawCategory.trim()) {
-      return res.status(400).json({
-        success: false,
-        error: 'Validation failed: category is strictly required for legal evidence seizure (e.g. Weapon, Digital, Narcotics).',
-      });
+    if (!req.body.title || !String(req.body.title).trim()) {
+      req.body.title = `${rawCategory} Forensic Evidence`;
     }
 
-    if (!rawSeizureAddress || typeof rawSeizureAddress !== 'string' || !rawSeizureAddress.trim()) {
+    const rawSeizureAddress = typeof req.body.seizure_address === 'string' ? req.body.seizure_address.trim() : '';
+    const rawWitnessName = typeof req.body.witness_name === 'string' ? req.body.witness_name.trim() : '';
+
+    if (!rawSeizureAddress) {
       return res.status(400).json({
         success: false,
         error: 'Validation failed: seizure_address is strictly required under legal seizure protocols.',
       });
     }
 
-    if (!rawWitnessName || typeof rawWitnessName !== 'string' || !rawWitnessName.trim()) {
+    if (!rawWitnessName) {
       return res.status(400).json({
         success: false,
         error: 'Validation failed: witness_name is strictly required to establish valid seizure custody.',

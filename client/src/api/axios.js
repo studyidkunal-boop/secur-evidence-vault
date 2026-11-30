@@ -94,6 +94,13 @@ api.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+
+    // Critical: When payload is FormData, remove manual Content-Type header so
+    // Axios & the browser generate 'multipart/form-data; boundary=...' automatically
+    if (config.data instanceof FormData) {
+      delete config.headers['Content-Type'];
+    }
+
     return config;
   },
   (error) => Promise.reject(error)

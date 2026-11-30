@@ -220,9 +220,9 @@ export default function IngestEvidenceView({
     try {
       const formData = new FormData();
       formData.append('case_number', caseNumber.trim());
-      formData.append('title', title.trim());
+      formData.append('title', (title.trim() || `${category || 'Digital'} Evidence Seizure`));
       formData.append('description', description.trim());
-      formData.append('category', category.trim());
+      formData.append('category', (category || 'Digital Device').trim());
       if (serialNumber.trim()) {
         formData.append('serial_number', serialNumber.trim());
       }
@@ -236,8 +236,8 @@ export default function IngestEvidenceView({
       files.forEach((item) => {
         formData.append('files', item.file);
       });
-      // Backwards compatibility: append first file as 'file'
-      if (files.length > 0) {
+      // Backwards compatibility for single-file API endpoints
+      if (files.length === 1) {
         formData.append('file', files[0].file);
       }
 
@@ -246,11 +246,7 @@ export default function IngestEvidenceView({
         formData.append('longitude', longitude);
       }
 
-      const res = await api.post('/evidence/upload', formData, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
-      });
+      const res = await api.post('/evidence/upload', formData);
 
       if (res.data.success) {
         const all = res.data.allEvidence && res.data.allEvidence.length > 0

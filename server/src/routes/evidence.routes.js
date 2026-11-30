@@ -4,40 +4,54 @@ const multer = require('multer');
 const evidenceController = require('../controllers/evidence.controller');
 const { authenticate, authorize } = require('../middleware/auth.middleware');
 
-// Configure Multer with memoryStorage (crucial: buffers kept in RAM for direct SHA-256 & cloud upload)
+// Configure Multer with memoryStorage (buffers kept in RAM for direct SHA-256 & cloud upload)
 const storage = multer.memoryStorage();
 const upload = multer({
   storage,
   limits: {
-    fileSize: 50 * 1024 * 1024, // 50 Megabytes limit per file
-    files: 25, // Allow up to 25 files in a single ingestion batch
+    fileSize: 100 * 1024 * 1024, // 100 Megabytes per file
+    files: 100, // Support large batches of crime scene exhibits (up to 100 files)
+    fieldSize: 10 * 1024 * 1024, // 10MB limit for text fields
   },
 });
 
-// Middleware supporting upload.array('files', 20) while seamlessly accepting single 'file' if sent
+// Middleware supporting multiple evidence files ('files', 'file', or any form field)
 const uploadEvidenceMiddleware = (req, res, next) => {
-  upload.fields([
-    { name: 'files', maxCount: 20 },
-    { name: 'file', maxCount: 1 },
-  ])(req, res, (err) => {
+  upload.any()(req, res, (err) => {
     if (err) {
-      // Graceful fallback to upload.any() if field naming differs
-      return upload.any()(req, res, (anyErr) => {
-        if (anyErr) return next(anyErr);
-        req.files = req.files || [];
-        next();
+      console.error('[Multer Error during evidence upload]:', err);
+      if (err.code === 'LIMIT_FILE_COUNT') {
+        return res.status(400).json({
+          success: false,
+          error: 'Exceeded maximum batch limit of 100 exhibits per seizure.',
+        });
+      }
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({
+          success: false,
+          error: 'One or more evidence files exceed the 100MB limit.',
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        error: `File upload parsing error: ${err.message}`,
       });
     }
 
-    const combined = [];
-    if (req.files) {
-      if (Array.isArray(req.files.files)) combined.push(...req.files.files);
-      if (Array.isArray(req.files.file)) combined.push(...req.files.file);
+    // Deduplicate exhibits in case client sent both 'files' array and 'file' single-fallback
+    const rawFiles = Array.isArray(req.files) ? req.files : [];
+    const uniqueFiles = [];
+    const seenSignatures = new Set();
+
+    for (const f of rawFiles) {
+      const sig = `${f.originalname}_${f.size}`;
+      if (!seenSignatures.has(sig)) {
+        seenSignatures.add(sig);
+        uniqueFiles.push(f);
+      }
     }
-    if (req.file && !combined.includes(req.file)) {
-      combined.push(req.file);
-    }
-    req.files = combined;
+
+    req.files = uniqueFiles;
     next();
   });
 };
