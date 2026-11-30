@@ -129,9 +129,9 @@ async function uploadEvidence(req, res) {
     }
 
     const bucketName = process.env.SUPABASE_BUCKET_NAME || 'evidence-vault-private';
-    const uploadedExhibits = [];
+    const attachments = [];
 
-    // Process each uploaded file in the batch
+    // 1. Process and upload each forensic file buffer to storage & compute SHA-256
     for (let i = 0; i < files.length; i++) {
       const currentFile = files[i];
       const fileBuffer = currentFile.buffer;
@@ -139,13 +139,13 @@ async function uploadEvidence(req, res) {
       const mimeType = currentFile.mimetype || 'application/octet-stream';
       const fileSize = currentFile.size || fileBuffer.length;
 
-      // 3. Generate SHA-256 hash using Node's built-in crypto module
+      // Generate SHA-256 hash using Node's crypto module
       const sha256_hash = crypto
         .createHash('sha256')
         .update(fileBuffer)
         .digest('hex');
 
-      // 4. Construct unique partitioned storage path for the file
+      // Construct unique partitioned storage path for the file
       const sanitizedFileName = path
         .basename(originalName)
         .replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -153,7 +153,7 @@ async function uploadEvidence(req, res) {
       const uniqueSuffix = `${Date.now()}-${i}-${crypto.randomBytes(4).toString('hex')}`;
       const storagePath = `evidence/${sanitizedCaseNumber}/${uniqueSuffix}-${sanitizedFileName}`;
 
-      // 5. Upload file buffer directly to Supabase Storage private bucket
+      // Upload file buffer directly to Supabase Storage private bucket
       const { data: uploadData, error: uploadError } = await supabase.storage
         .from(bucketName)
         .upload(storagePath, fileBuffer, {
@@ -162,7 +162,6 @@ async function uploadEvidence(req, res) {
         });
 
       if (uploadError) {
-        // If bucket does not exist yet, attempt automatic creation and retry upload
         if (uploadError.statusCode === '404' || uploadError.message?.includes('not found')) {
           await supabase.storage.createBucket(bucketName, { public: false });
           const retry = await supabase.storage.from(bucketName).upload(storagePath, fileBuffer, {
@@ -177,139 +176,138 @@ async function uploadEvidence(req, res) {
         }
       }
 
-      // Title formatting for multiple exhibits
-      const exhibitTitle =
-        files.length > 1
-          ? `${title} (Item ${i + 1} of ${files.length})`
-          : title;
+      attachments.push({
+        index: i,
+        file_name: originalName,
+        mime_type: mimeType,
+        file_size: fileSize,
+        storage_path: storagePath,
+        sha256_hash: sha256_hash,
+        title: files.length > 1 ? `${title} (Exhibit #${i + 1})` : title,
+      });
+    }
 
-      // 6. Insert new record into PostgreSQL evidence table with full legal seizure fields
-      const insertEvidenceQuery = `
-        INSERT INTO evidence (
-          case_number,
-          title,
-          description,
-          file_name,
-          mime_type,
-          file_size,
-          storage_path,
-          sha256_hash,
-          uploaded_by,
-          latitude,
-          longitude,
-          category,
-          serial_number,
-          seizure_address,
-          witness_name,
-          witness_contact,
-          status
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'PENDING')
-        RETURNING *;
-      `;
+    // 2. Prepare single primary complaint record details
+    const primaryExhibit = attachments[0];
+    const totalFiles = attachments.length;
+    const totalSize = attachments.reduce((sum, a) => sum + (Number(a.file_size) || 0), 0);
 
-      const evidenceResult = await pool.query(insertEvidenceQuery, [
+    const primaryFileName =
+      totalFiles > 1
+        ? `${primaryExhibit.file_name} (+${totalFiles - 1} exhibit${totalFiles > 2 ? 's' : ''})`
+        : primaryExhibit.file_name;
+
+    // 3. Insert EXACTLY ONE complaint row into PostgreSQL evidence table
+    const insertEvidenceQuery = `
+      INSERT INTO evidence (
         case_number,
-        exhibitTitle,
+        title,
         description,
-        originalName,
-        mimeType,
-        fileSize,
-        storagePath,
+        file_name,
+        mime_type,
+        file_size,
+        storage_path,
         sha256_hash,
-        userId,
+        uploaded_by,
         latitude,
         longitude,
         category,
-        serial_number || null,
+        serial_number,
         seizure_address,
         witness_name,
-        witness_contact || null,
-      ]);
+        witness_contact,
+        status,
+        attachments
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'PENDING', $17)
+      RETURNING *;
+    `;
 
-      const evidence = evidenceResult.rows[0];
-      uploadedExhibits.push(evidence);
+    const evidenceResult = await pool.query(insertEvidenceQuery, [
+      case_number,
+      title,
+      description,
+      primaryFileName,
+      primaryExhibit.mime_type,
+      totalSize,
+      primaryExhibit.storage_path,
+      primaryExhibit.sha256_hash,
+      userId,
+      latitude,
+      longitude,
+      category,
+      serial_number || null,
+      seizure_address,
+      witness_name,
+      witness_contact || null,
+      JSON.stringify(attachments),
+    ]);
 
-      // 7. Insert audit record into audit_logs table (action: EVIDENCE_INGESTED)
-      try {
-        await auditService.logEvent({
-          req,
-          userId: userId,
-          role: req.user?.role || 'INSPECTOR',
-          action: 'EVIDENCE_INGESTED',
-          evidenceId: evidence.id,
-          metadata: {
-            case_number: evidence.case_number,
-            title: evidence.title,
-            category: evidence.category,
-            serial_number: evidence.serial_number,
-            seizure_address: evidence.seizure_address,
-            witness_name: evidence.witness_name,
-            witness_contact: evidence.witness_contact,
-            file_name: evidence.file_name,
-            file_size: evidence.file_size,
-            sha256_hash: sha256_hash,
-            storage_path: evidence.storage_path,
-            latitude: evidence.latitude,
-            longitude: evidence.longitude,
-            batch_index: i + 1,
-            batch_total: files.length,
-          },
-        });
-      } catch (auditErr) {
-        console.error('[Audit Log Warning]:', auditErr.message);
-      }
+    const evidence = evidenceResult.rows[0];
+    evidence.attachments = attachments;
 
-      // 8. Emit real-time notification to all connected clients via Socket.io
-      try {
-        const io = req.app.get('io');
-        if (io) {
-          io.emit('new-evidence', {
-            id: evidence.id,
-            case_number: evidence.case_number,
-            title: evidence.title,
-            status: evidence.status,
-            created_at: evidence.created_at,
-            uploaded_by: evidence.uploaded_by,
-          });
-        }
-      } catch (socketErr) {
-        console.error('[Socket.io Warning]: Failed to emit new-evidence event:', socketErr.message);
-      }
-    }
-
-    // Link all uploaded exhibits under attachments JSON for the case
-    const attachments = uploadedExhibits.map((item, idx) => ({
-      id: item.id,
-      file_name: item.file_name,
-      mime_type: item.mime_type,
-      file_size: item.file_size,
-      storage_path: item.storage_path,
-      sha256_hash: item.sha256_hash,
-      title: item.title,
-      index: idx,
-    }));
-
+    // 4. Insert ONE audit record into audit_logs table (action: EVIDENCE_INGESTED)
     try {
-      await pool.query('UPDATE evidence SET attachments = $1 WHERE case_number = $2', [
-        JSON.stringify(attachments),
-        case_number,
-      ]);
-      if (uploadedExhibits[0]) {
-        uploadedExhibits[0].attachments = attachments;
-      }
-    } catch (attErr) {
-      console.warn('[Attachments Save Warning]:', attErr.message);
+      await auditService.logEvent({
+        req,
+        userId: userId,
+        role: req.user?.role || 'INSPECTOR',
+        action: 'EVIDENCE_INGESTED',
+        evidenceId: evidence.id,
+        metadata: {
+          case_number: evidence.case_number,
+          title: evidence.title,
+          category: evidence.category,
+          serial_number: evidence.serial_number,
+          seizure_address: evidence.seizure_address,
+          witness_name: evidence.witness_name,
+          witness_contact: evidence.witness_contact,
+          file_name: evidence.file_name,
+          file_size: evidence.file_size,
+          sha256_hash: evidence.sha256_hash,
+          storage_path: evidence.storage_path,
+          latitude: evidence.latitude,
+          longitude: evidence.longitude,
+          total_exhibits: totalFiles,
+          exhibits: attachments.map((a) => ({
+            name: a.file_name,
+            hash: a.sha256_hash,
+            size: a.file_size,
+          })),
+        },
+      });
+    } catch (auditErr) {
+      console.error('[Audit Log Warning]:', auditErr.message);
     }
 
-    console.log(`📢 Ingested ${uploadedExhibits.length} exhibit(s) for Case: ${case_number}`);
+    // 5. Emit real-time notification to all connected clients via Socket.io
+    try {
+      const io = req.app.get('io');
+      if (io) {
+        io.emit('new-evidence', {
+          id: evidence.id,
+          case_number: evidence.case_number,
+          title: evidence.title,
+          status: evidence.status,
+          created_at: evidence.created_at,
+          uploaded_by: evidence.uploaded_by,
+          total_exhibits: totalFiles,
+        });
+      }
+    } catch (socketErr) {
+      console.error('[Socket.io Warning]: Failed to emit new-evidence event:', socketErr.message);
+    }
 
-    // 9. Return 201 JSON response with success message and evidence data
+    console.log(`📢 Ingested 1 complaint record for Case: ${case_number} with ${totalFiles} exhibit(s)`);
+
+    // 6. Return 201 JSON response with single complaint evidence record
     return res.status(201).json({
       success: true,
-      message: `${uploadedExhibits.length} digital evidence exhibit(s) successfully ingested and cryptographically sealed with SHA-256.`,
-      count: uploadedExhibits.length,
-      evidence: uploadedExhibits[0],
-      allEvidence: uploadedExhibits,
+      message: `Case complaint #${case_number} successfully ingested with ${totalFiles} cryptographic exhibit(s).`,
+      count: 1,
+      totalExhibits: totalFiles,
+      evidence: evidence,
+      allEvidence: [evidence],
+      attachments: attachments,
     });
   } catch (err) {
     console.error('[Upload Evidence Error]:', err);
@@ -328,38 +326,42 @@ async function uploadEvidence(req, res) {
 async function getMyEvidence(req, res) {
   try {
     const listQuery = `
-      SELECT 
-        e.id,
-        e.case_number,
-        e.title,
-        e.description,
-        e.category,
-        e.serial_number,
-        e.seizure_address,
-        e.witness_name,
-        e.witness_contact,
-        e.latitude,
-        e.longitude,
-        e.file_name,
-        e.mime_type,
-        e.file_size,
-        e.storage_path,
-        e.sha256_hash,
-        e.status,
-        e.reviewed_by,
-        e.review_remarks,
-        e.reviewed_at,
-        e.created_at,
-        u.name AS uploader_name,
-        u.name AS uploaded_by_name,
-        u.badge_id AS uploader_badge,
-        u.badge_id AS uploaded_by_badge,
-        u.email AS uploader_email,
-        u.email AS uploaded_by_email
-      FROM evidence e
-      JOIN users u ON e.uploaded_by = u.id
-      WHERE e.uploaded_by = $1
-      ORDER BY e.created_at DESC;
+      SELECT * FROM (
+        SELECT DISTINCT ON (e.case_number)
+          e.id,
+          e.case_number,
+          e.title,
+          e.description,
+          e.category,
+          e.serial_number,
+          e.seizure_address,
+          e.witness_name,
+          e.witness_contact,
+          e.latitude,
+          e.longitude,
+          e.file_name,
+          e.mime_type,
+          e.file_size,
+          e.storage_path,
+          e.sha256_hash,
+          e.status,
+          e.attachments,
+          e.reviewed_by,
+          e.review_remarks,
+          e.reviewed_at,
+          e.created_at,
+          u.name AS uploader_name,
+          u.name AS uploaded_by_name,
+          u.badge_id AS uploader_badge,
+          u.badge_id AS uploaded_by_badge,
+          u.email AS uploader_email,
+          u.email AS uploaded_by_email
+        FROM evidence e
+        JOIN users u ON e.uploaded_by = u.id
+        WHERE e.uploaded_by = $1
+        ORDER BY e.case_number, e.created_at DESC
+      ) sub
+      ORDER BY sub.created_at DESC;
     `;
 
     const result = await query(listQuery, [req.user.id]);
@@ -406,6 +408,7 @@ async function getEvidenceById(req, res) {
         e.storage_path,
         e.sha256_hash,
         e.status,
+        e.attachments,
         e.uploaded_by,
         e.reviewed_by,
         e.review_remarks,
@@ -595,50 +598,54 @@ async function getAllEvidenceForDCP(req, res) {
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-    // Total count query
-    const countQuery = `SELECT COUNT(*) FROM evidence e ${whereClause}`;
+    // Total unique case complaints count
+    const countQuery = `SELECT COUNT(DISTINCT e.case_number) FROM evidence e ${whereClause}`;
     const countRes = await query(countQuery, params);
     const total = parseInt(countRes.rows[0].count, 10);
 
-    // Data query with uploader and reviewer metadata
+    // Data query with uploader and reviewer metadata, grouped by unique case complaint
     const dataQuery = `
-      SELECT 
-        e.id,
-        e.case_number,
-        e.title,
-        e.description,
-        e.category,
-        e.serial_number,
-        e.seizure_address,
-        e.witness_name,
-        e.witness_contact,
-        e.latitude,
-        e.longitude,
-        e.file_name,
-        e.mime_type,
-        e.file_size,
-        e.storage_path,
-        e.sha256_hash,
-        e.status,
-        e.uploaded_by,
-        e.reviewed_by,
-        e.review_remarks,
-        e.reviewed_at,
-        e.created_at,
-        e.updated_at,
-        u.name AS uploader_name,
-        u.name AS uploaded_by_name,
-        u.badge_id AS uploader_badge,
-        u.badge_id AS uploaded_by_badge,
-        u.email AS uploader_email,
-        u.email AS uploaded_by_email,
-        r.name AS reviewer_name,
-        r.badge_id AS reviewer_badge
-      FROM evidence e
-      JOIN users u ON e.uploaded_by = u.id
-      LEFT JOIN users r ON e.reviewed_by = r.id
-      ${whereClause}
-      ORDER BY e.created_at DESC
+      SELECT * FROM (
+        SELECT DISTINCT ON (e.case_number)
+          e.id,
+          e.case_number,
+          e.title,
+          e.description,
+          e.category,
+          e.serial_number,
+          e.seizure_address,
+          e.witness_name,
+          e.witness_contact,
+          e.latitude,
+          e.longitude,
+          e.file_name,
+          e.mime_type,
+          e.file_size,
+          e.storage_path,
+          e.sha256_hash,
+          e.status,
+          e.attachments,
+          e.uploaded_by,
+          e.reviewed_by,
+          e.review_remarks,
+          e.reviewed_at,
+          e.created_at,
+          e.updated_at,
+          u.name AS uploader_name,
+          u.name AS uploaded_by_name,
+          u.badge_id AS uploader_badge,
+          u.badge_id AS uploaded_by_badge,
+          u.email AS uploader_email,
+          u.email AS uploaded_by_email,
+          r.name AS reviewer_name,
+          r.badge_id AS reviewer_badge
+        FROM evidence e
+        JOIN users u ON e.uploaded_by = u.id
+        LEFT JOIN users r ON e.reviewed_by = r.id
+        ${whereClause}
+        ORDER BY e.case_number, e.created_at DESC
+      ) sub
+      ORDER BY sub.created_at DESC
       LIMIT $${params.length + 1} OFFSET $${params.length + 2};
     `;
 

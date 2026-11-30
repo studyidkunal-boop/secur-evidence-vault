@@ -7,7 +7,7 @@ import GlobalAudit from './GlobalAudit';
 import { useAuth } from '../context/AuthContext';
 import { getThemeForRole } from '../config/themeConfig';
 import { LEGAL_LABEL, LEGAL_SHORT_LABEL } from '../config/legalConfig';
-import api from '../api/axios';
+import api, { resolveMediaUrl } from '../api/axios';
 import {
   Clock,
   Layers,
@@ -433,7 +433,7 @@ export default function DcpDashboard() {
                                   <div className="w-10 h-9 rounded-lg overflow-hidden border border-slate-200 bg-slate-900 flex items-center justify-center flex-shrink-0">
                                     {item.mime_type?.startsWith('image/') ? (
                                       <img
-                                        src={`/api/evidence/${item.id}/stream?token=${encodeURIComponent(token)}`}
+                                        src={resolveMediaUrl(`/api/evidence/${item.id}/stream?token=${encodeURIComponent(token)}`)}
                                         alt={item.title}
                                         className="w-full h-full object-cover"
                                       />
@@ -444,8 +444,15 @@ export default function DcpDashboard() {
                                     )}
                                   </div>
                                   <div>
-                                    <div className="font-bold text-slate-900 group-hover:text-amber-600 transition truncate max-w-[200px]">
-                                      {item.title}
+                                    <div className="flex items-center space-x-1.5">
+                                      <span className="font-bold text-slate-900 group-hover:text-amber-600 transition truncate max-w-[180px]">
+                                        {item.title}
+                                      </span>
+                                      {Array.isArray(item.attachments) && item.attachments.length > 1 && (
+                                        <span className="px-1.5 py-0.2 rounded-full bg-amber-50 text-amber-700 text-[10px] font-mono font-bold border border-amber-200 flex-shrink-0">
+                                          {item.attachments.length} Exhibits
+                                        </span>
+                                      )}
                                     </div>
                                     <div className="text-[11px] text-slate-500 truncate max-w-[200px]">
                                       {item.file_name}

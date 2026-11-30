@@ -97,6 +97,11 @@ async function initDatabase() {
       ALTER TABLE evidence ADD COLUMN IF NOT EXISTS attachments JSONB DEFAULT '[]'::jsonb;
     `);
 
+    // Ensure attachments column exists
+    await client.query(`
+      ALTER TABLE evidence ADD COLUMN IF NOT EXISTS attachments JSONB DEFAULT '[]'::jsonb;
+    `);
+
     // Ensure Genesis block exists in audit_logs
     const auditCountRes = await client.query('SELECT COUNT(*) FROM audit_logs');
     const count = parseInt(auditCountRes.rows[0].count, 10);

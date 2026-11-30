@@ -249,20 +249,18 @@ export default function IngestEvidenceView({
       const res = await api.post('/evidence/upload', formData);
 
       if (res.data.success) {
-        const all = res.data.allEvidence && res.data.allEvidence.length > 0
-          ? res.data.allEvidence
-          : [res.data.evidence];
-        const primary = res.data.evidence || all[0];
-        const count = res.data.count || all.length;
+        const primary = res.data.evidence;
+        const exhibits = res.data.attachments || primary?.attachments || [primary];
+        const totalExhibits = res.data.totalExhibits || exhibits.length;
 
         setSuccessInfo({
           primary,
-          all,
-          count,
+          exhibits,
+          totalExhibits,
         });
 
         if (onSuccess) {
-          onSuccess(primary, all);
+          onSuccess(primary, [primary]);
         }
       } else {
         throw new Error(res.data.error || 'Upload failed');
@@ -342,14 +340,14 @@ export default function IngestEvidenceView({
                   <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                     Cryptographically Anchored
                   </span>
-                  {successInfo.count > 1 && (
+                  {successInfo.totalExhibits > 1 && (
                     <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-full bg-blue-200 text-blue-900">
-                      {successInfo.count} Exhibits Sealed
+                      {successInfo.totalExhibits} Exhibits Anchored
                     </span>
                   )}
                 </div>
                 <h2 className="text-xl font-black text-slate-900 mt-1">
-                  OFFICIAL HASH RECEIPT {successInfo.count > 1 ? `(${successInfo.count} Exhibits Sealed)` : ''}
+                  OFFICIAL HASH RECEIPT {successInfo.totalExhibits > 1 ? `(1 Complaint • ${successInfo.totalExhibits} Exhibits)` : ''}
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
                   Case #{successInfo.primary?.case_number} exhibits have been sealed into the immutable vault. Keep this receipt for court filing under {LEGAL_SHORT_LABEL}.
@@ -360,14 +358,14 @@ export default function IngestEvidenceView({
             <button
               type="button"
               onClick={() => {
-                const exhibitsText = successInfo.all
+                const exhibitsText = (successInfo.exhibits || [successInfo.primary])
                   .map(
                     (ex, idx) =>
-                      `EXHIBIT #${idx + 1}:\nTITLE: ${ex.title}\nFILE: ${ex.file_name}\nEVIDENCE ID: ${ex.id}\nSHA-256: ${ex.sha256_hash}`
+                      `EXHIBIT #${idx + 1}:\nTITLE: ${ex.title || successInfo.primary?.title}\nFILE: ${ex.file_name}\nEVIDENCE ID: ${successInfo.primary?.id}\nSHA-256: ${ex.sha256_hash}`
                   )
                   .join('\n-------------------------------------------\n');
 
-                const receiptText = `=== SECURA EVIDENCE VAULT HASH RECEIPT ===\nCASE NO: ${successInfo.primary?.case_number}\nTOTAL EXHIBITS: ${successInfo.count}\nINGESTED AT: ${successInfo.primary?.created_at || new Date().toISOString()}\nLEGAL REF: ${LEGAL_LABEL}\n===========================================\n${exhibitsText}\n===========================================`;
+                const receiptText = `=== SECURA EVIDENCE VAULT HASH RECEIPT ===\nCASE NO: ${successInfo.primary?.case_number}\nTOTAL EXHIBITS: ${successInfo.totalExhibits}\nINGESTED AT: ${successInfo.primary?.created_at || new Date().toISOString()}\nLEGAL REF: ${LEGAL_LABEL}\n===========================================\n${exhibitsText}\n===========================================`;
                 navigator.clipboard.writeText(receiptText);
                 setReceiptCopied(true);
                 setTimeout(() => setReceiptCopied(false), 3000);
@@ -382,7 +380,7 @@ export default function IngestEvidenceView({
               ) : (
                 <>
                   <Copy className="w-4 h-4" />
-                  <span>Copy Hash Receipt{successInfo.count > 1 ? 's' : ''}</span>
+                  <span>Copy Hash Receipt{successInfo.totalExhibits > 1 ? 's' : ''}</span>
                 </>
               )}
             </button>
@@ -390,9 +388,9 @@ export default function IngestEvidenceView({
 
           {/* Exhibits Hash Cards List */}
           <div className="space-y-3">
-            {successInfo.all.map((item, idx) => (
+            {(successInfo.exhibits || [successInfo.primary]).map((item, idx) => (
               <div
-                key={item.id || idx}
+                key={item.id || item.sha256_hash || idx}
                 className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 bg-white rounded-xl border border-blue-200 text-xs shadow-2xs"
               >
                 <div className="flex items-start space-x-2.5">
@@ -403,23 +401,23 @@ export default function IngestEvidenceView({
                     <span className="text-[10px] font-semibold text-slate-400 uppercase font-mono">
                       Exhibit #{idx + 1} • {item.file_name}
                     </span>
-                    <p className="font-bold text-slate-900 truncate">{item.title}</p>
+                    <p className="font-bold text-slate-900 truncate">{item.title || successInfo.primary?.title}</p>
                     <p className="text-[11px] font-mono text-slate-500 mt-0.5">
-                      {item.file_size ? `${(item.file_size / 1024).toFixed(1)} KB` : ''} • {item.category}
+                      {item.file_size ? `${(item.file_size / 1024).toFixed(1)} KB` : ''} • {successInfo.primary?.category || 'Digital'}
                     </p>
                   </div>
                 </div>
 
                 <div className="sm:text-right">
-                  <span className="text-[10px] font-semibold text-slate-400 uppercase font-mono">Evidence ID</span>
-                  <p className="font-mono text-slate-800 font-bold break-all select-all">{item.id}</p>
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase font-mono">Complaint ID</span>
+                  <p className="font-mono text-slate-800 font-bold break-all select-all">{successInfo.primary?.id}</p>
                 </div>
 
                 <div className="sm:col-span-2 pt-2 border-t border-slate-100">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-semibold text-slate-400 uppercase font-mono flex items-center space-x-1">
                       <Hash className="w-3.5 h-3.5 text-blue-600" />
-                      <span>Full SHA-256 Cryptographic Hash</span>
+                      <span>Individual Exhibit SHA-256 Hash</span>
                     </span>
                     <button
                       type="button"

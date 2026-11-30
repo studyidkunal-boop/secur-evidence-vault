@@ -388,8 +388,15 @@ export default function InspectorDashboard() {
 
                             {/* Title & Category & Rejection Remarks if applicable */}
                             <td className="py-3.5 px-4 max-w-xs">
-                              <div className="font-bold text-slate-900 group-hover:text-blue-600 transition truncate">
-                                {item.title}
+                              <div className="flex items-center space-x-1.5">
+                                <span className="font-bold text-slate-900 group-hover:text-blue-600 transition truncate">
+                                  {item.title}
+                                </span>
+                                {Array.isArray(item.attachments) && item.attachments.length > 1 && (
+                                  <span className="px-1.5 py-0.2 rounded-full bg-blue-50 text-blue-700 text-[10px] font-mono font-bold border border-blue-200 flex-shrink-0">
+                                    {item.attachments.length} Exhibits
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] text-slate-500 flex items-center space-x-1.5 mt-0.5">
                                 <span className="font-medium">{item.category}</span>
