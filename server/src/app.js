@@ -3,6 +3,8 @@ const helmet = require('helmet');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const rateLimit = require('express-rate-limit');
+const path = require('path');
+const fs = require('fs');
 const env = require('./config/env');
 
 const app = express();
@@ -10,13 +12,40 @@ const app = express();
 // Trust proxy for Render / Cloud deployments (for correct client IP extraction in audit logs)
 app.set('trust proxy', 1);
 
+// Ensure uploads/ directory exists on server startup
+const uploadsDir = path.resolve(process.cwd(), 'uploads');
+if (!fs.existsSync(uploadsDir)) {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+}
+
 // 1. Security Headers via Helmet
+// Allow cross-origin framing from Vercel deployments and cross-origin resource loading
 app.use(
   helmet({
-    contentSecurityPolicy: env.NODE_ENV === 'production' ? undefined : false,
+    frameguard: false, // Disables X-Frame-Options to allow framing from authorized origins
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        frameAncestors: ["'self'", 'https://secur-evidence-vault.vercel.app', '*.vercel.app'],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https:', '*'],
+        mediaSrc: ["'self'", 'data:', 'blob:', 'https:', '*'],
+        connectSrc: ["'self'", 'https://secur-evidence-vault.vercel.app', '*.vercel.app', '*'],
+      },
+    },
     crossOriginEmbedderPolicy: false,
     crossOriginResourcePolicy: { policy: 'cross-origin' },
   })
+);
+
+// Serve /uploads statically with Cross-Origin-Resource-Policy and CORS headers
+app.use(
+  '/uploads',
+  (req, res, next) => {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    next();
+  },
+  express.static(uploadsDir)
 );
 
 // 2. Dynamic Cross-Origin Resource Sharing (CORS)

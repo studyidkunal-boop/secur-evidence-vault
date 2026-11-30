@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const supabase = require('../config/supabase');
 const env = require('../config/env');
 
@@ -16,6 +18,7 @@ function isCloudConfigured() {
 
 /**
  * Uploads a file buffer directly to Supabase Storage private bucket
+ * and saves a local copy in uploads/ for static serving fallback
  * 
  * @param {Buffer} buffer - File buffer from multer memoryStorage
  * @param {string} storagePath - Destination path in private bucket
@@ -23,6 +26,18 @@ function isCloudConfigured() {
  * @returns {Promise<{ storagePath: string, size: number }>}
  */
 async function uploadFile(buffer, storagePath, mimeType) {
+  // Always attempt to cache to local uploads/ directory
+  try {
+    const localTarget = path.resolve(process.cwd(), 'uploads', storagePath.replace(/^\/+/, ''));
+    const localDir = path.dirname(localTarget);
+    if (!fs.existsSync(localDir)) {
+      fs.mkdirSync(localDir, { recursive: true });
+    }
+    fs.writeFileSync(localTarget, buffer);
+  } catch (fsErr) {
+    console.warn('[Storage Cache Warning]: Could not write local copy to uploads/:', fsErr.message);
+  }
+
   if (isCloudConfigured()) {
     const { data, error } = await supabase.storage
       .from(BUCKET_NAME)
@@ -61,12 +76,20 @@ async function uploadFile(buffer, storagePath, mimeType) {
 }
 
 /**
- * Downloads a file buffer from Supabase Storage private bucket
+ * Downloads a file buffer from local uploads or Supabase Storage private bucket
  * 
- * @param {string} storagePath - Path in storage bucket
+ * @param {string} storagePath - Path in storage bucket or relative uploads path
  * @returns {Promise<Buffer>}
  */
 async function downloadFile(storagePath) {
+  // Check local filesystem first if file exists in uploads/
+  try {
+    const localPath = path.resolve(process.cwd(), 'uploads', storagePath.replace(/^\/+/, ''));
+    if (fs.existsSync(localPath) && fs.statSync(localPath).isFile()) {
+      return fs.readFileSync(localPath);
+    }
+  } catch (localErr) {}
+
   if (isCloudConfigured()) {
     const { data, error } = await supabase.storage
       .from(BUCKET_NAME)

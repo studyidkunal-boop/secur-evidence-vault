@@ -19,6 +19,9 @@ import {
   Copy,
   Check,
   RotateCcw,
+  Plus,
+  Trash2,
+  X,
 } from 'lucide-react';
 
 export default function IngestEvidenceView({
@@ -36,8 +39,8 @@ export default function IngestEvidenceView({
   const [seizureAddress, setSeizureAddress] = useState(initialData?.seizure_address || '');
   const [witnessName, setWitnessName] = useState(initialData?.witness_name || '');
   const [witnessContact, setWitnessContact] = useState(initialData?.witness_contact || '');
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [previewUrl, setPreviewUrl] = useState(null);
+  const [files, setFiles] = useState([]);
+  const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successInfo, setSuccessInfo] = useState(null);
@@ -54,6 +57,15 @@ export default function IngestEvidenceView({
     }
   }, [initialData]);
 
+  // Clean up object URLs on unmount
+  useEffect(() => {
+    return () => {
+      files.forEach((item) => {
+        if (item.preview) URL.revokeObjectURL(item.preview);
+      });
+    };
+  }, []);
+
   // Live Location State
   const [latitude, setLatitude] = useState(null);
   const [longitude, setLongitude] = useState(null);
@@ -62,8 +74,9 @@ export default function IngestEvidenceView({
   const [locationError, setLocationError] = useState('');
 
   const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
 
-  // Validation: Ensure all statutory mandatory fields are non-empty
+  // Validation: Ensure all statutory mandatory fields are non-empty and at least 1 file is selected
   const isFormValid =
     caseNumber.trim() !== '' &&
     category.trim() !== '' &&
@@ -72,19 +85,88 @@ export default function IngestEvidenceView({
     seizureAddress.trim() !== '' &&
     witnessName.trim() !== '' &&
     witnessContact.trim() !== '' &&
-    selectedFile !== null;
+    files.length > 0;
 
-  function handleFileChange(e) {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setSelectedFile(file);
-      setErrorMessage('');
+  // Real-time client-side SHA-256 calculation for statutory audit transparency
+  async function calculateFileSha256(file) {
+    try {
+      const buffer = await file.arrayBuffer();
+      const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+    } catch {
+      return '';
+    }
+  }
 
-      if (file.type.startsWith('image/')) {
-        setPreviewUrl(URL.createObjectURL(file));
-      } else {
-        setPreviewUrl(null);
+  // Appends captured/selected files to existing array state without replacing
+  async function handleAppendFiles(newFiles) {
+    if (!newFiles || newFiles.length === 0) return;
+    const incoming = Array.from(newFiles);
+    const enriched = await Promise.all(
+      incoming.map(async (file) => {
+        const sha256 = await calculateFileSha256(file);
+        return {
+          id: `${file.name}-${file.size}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          file,
+          name: file.name,
+          size: file.size,
+          type: file.type,
+          sha256,
+          preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
+          isImage: file.type.startsWith('image/'),
+          isVideo: file.type.startsWith('video/'),
+        };
+      })
+    );
+
+    setFiles((prev) => [...prev, ...enriched]);
+    setErrorMessage('');
+  }
+
+  function handleRemoveFile(indexToRemove, e) {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    setFiles((prev) => {
+      const target = prev[indexToRemove];
+      if (target?.preview) {
+        URL.revokeObjectURL(target.preview);
       }
+      return prev.filter((_, idx) => idx !== indexToRemove);
+    });
+  }
+
+  function clearAllFiles(e) {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    files.forEach((item) => {
+      if (item.preview) URL.revokeObjectURL(item.preview);
+    });
+    setFiles([]);
+  }
+
+  function handleDragOver(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(true);
+  }
+
+  function handleDragLeave(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  }
+
+  function handleDrop(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      handleAppendFiles(e.dataTransfer.files);
     }
   }
 
@@ -127,7 +209,7 @@ export default function IngestEvidenceView({
 
   async function handleSubmit(e) {
     e.preventDefault();
-    if (!selectedFile) {
+    if (files.length === 0) {
       setErrorMessage('Please capture or select forensic evidence (photo or video).');
       return;
     }
@@ -149,7 +231,15 @@ export default function IngestEvidenceView({
       if (witnessContact.trim()) {
         formData.append('witness_contact', witnessContact.trim());
       }
-      formData.append('file', selectedFile);
+
+      // Append all selected files to 'files' field in FormData
+      files.forEach((item) => {
+        formData.append('files', item.file);
+      });
+      // Backwards compatibility: append first file as 'file'
+      if (files.length > 0) {
+        formData.append('file', files[0].file);
+      }
 
       if (latitude !== null && longitude !== null) {
         formData.append('latitude', latitude);
@@ -163,9 +253,20 @@ export default function IngestEvidenceView({
       });
 
       if (res.data.success) {
-        setSuccessInfo(res.data.evidence);
+        const all = res.data.allEvidence && res.data.allEvidence.length > 0
+          ? res.data.allEvidence
+          : [res.data.evidence];
+        const primary = res.data.evidence || all[0];
+        const count = res.data.count || all.length;
+
+        setSuccessInfo({
+          primary,
+          all,
+          count,
+        });
+
         if (onSuccess) {
-          onSuccess(res.data.evidence);
+          onSuccess(primary, all);
         }
       } else {
         throw new Error(res.data.error || 'Upload failed');
@@ -187,8 +288,10 @@ export default function IngestEvidenceView({
     setSeizureAddress('');
     setWitnessName('');
     setWitnessContact('');
-    setSelectedFile(null);
-    setPreviewUrl(null);
+    files.forEach((item) => {
+      if (item.preview) URL.revokeObjectURL(item.preview);
+    });
+    setFiles([]);
     setSuccessInfo(null);
     setErrorMessage('');
   }
@@ -239,14 +342,21 @@ export default function IngestEvidenceView({
             <div className="flex items-start space-x-3.5">
               <CheckCircle2 className="w-7 h-7 text-emerald-600 mt-0.5 flex-shrink-0" />
               <div>
-                <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                  Cryptographically Anchored
-                </span>
+                <div className="flex items-center space-x-2">
+                  <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                    Cryptographically Anchored
+                  </span>
+                  {successInfo.count > 1 && (
+                    <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded-full bg-blue-200 text-blue-900">
+                      {successInfo.count} Exhibits Sealed
+                    </span>
+                  )}
+                </div>
                 <h2 className="text-xl font-black text-slate-900 mt-1">
-                  OFFICIAL HASH RECEIPT
+                  OFFICIAL HASH RECEIPT {successInfo.count > 1 ? `(${successInfo.count} Exhibits Sealed)` : ''}
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  Case #{successInfo.case_number} has been sealed into the immutable vault. Keep this receipt for court filing under {LEGAL_SHORT_LABEL}.
+                  Case #{successInfo.primary?.case_number} exhibits have been sealed into the immutable vault. Keep this receipt for court filing under {LEGAL_SHORT_LABEL}.
                 </p>
               </div>
             </div>
@@ -254,7 +364,14 @@ export default function IngestEvidenceView({
             <button
               type="button"
               onClick={() => {
-                const receiptText = `=== SECURA EVIDENCE VAULT HASH RECEIPT ===\nCASE NO: ${successInfo.case_number}\nEVIDENCE ID: ${successInfo.id}\nTITLE: ${successInfo.title}\nFILE: ${successInfo.file_name}\nSHA-256 HASH: ${successInfo.sha256_hash}\nINGESTED AT: ${successInfo.created_at || new Date().toISOString()}\nLEGAL REF: ${LEGAL_LABEL}\n===========================================`;
+                const exhibitsText = successInfo.all
+                  .map(
+                    (ex, idx) =>
+                      `EXHIBIT #${idx + 1}:\nTITLE: ${ex.title}\nFILE: ${ex.file_name}\nEVIDENCE ID: ${ex.id}\nSHA-256: ${ex.sha256_hash}`
+                  )
+                  .join('\n-------------------------------------------\n');
+
+                const receiptText = `=== SECURA EVIDENCE VAULT HASH RECEIPT ===\nCASE NO: ${successInfo.primary?.case_number}\nTOTAL EXHIBITS: ${successInfo.count}\nINGESTED AT: ${successInfo.primary?.created_at || new Date().toISOString()}\nLEGAL REF: ${LEGAL_LABEL}\n===========================================\n${exhibitsText}\n===========================================`;
                 navigator.clipboard.writeText(receiptText);
                 setReceiptCopied(true);
                 setTimeout(() => setReceiptCopied(false), 3000);
@@ -264,36 +381,65 @@ export default function IngestEvidenceView({
               {receiptCopied ? (
                 <>
                   <Check className="w-4 h-4 text-emerald-600" />
-                  <span className="text-emerald-700">Receipt Copied!</span>
+                  <span className="text-emerald-700">Receipts Copied!</span>
                 </>
               ) : (
                 <>
                   <Copy className="w-4 h-4" />
-                  <span>Copy Hash Receipt</span>
+                  <span>Copy Hash Receipt{successInfo.count > 1 ? 's' : ''}</span>
                 </>
               )}
             </button>
           </div>
 
-          {/* Receipt Particulars Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 bg-white rounded-xl border border-blue-200 text-xs">
-            <div>
-              <span className="text-[11px] font-semibold text-slate-400 uppercase font-mono">Evidence ID</span>
-              <p className="font-mono text-slate-900 font-bold break-all select-all">{successInfo.id}</p>
-            </div>
-            <div>
-              <span className="text-[11px] font-semibold text-slate-400 uppercase font-mono">Timestamp</span>
-              <p className="font-mono text-slate-800">{new Date(successInfo.created_at || Date.now()).toLocaleString()}</p>
-            </div>
-            <div className="sm:col-span-2 pt-2 border-t border-slate-100">
-              <span className="text-[11px] font-semibold text-slate-400 uppercase font-mono flex items-center space-x-1">
-                <Hash className="w-3.5 h-3.5 text-blue-600" />
-                <span>Full SHA-256 Cryptographic Hash</span>
-              </span>
-              <p className="font-mono text-blue-900 font-bold break-all select-all text-xs sm:text-sm bg-blue-50/50 p-2.5 rounded-lg border border-blue-100 mt-1">
-                {successInfo.sha256_hash}
-              </p>
-            </div>
+          {/* Exhibits Hash Cards List */}
+          <div className="space-y-3">
+            {successInfo.all.map((item, idx) => (
+              <div
+                key={item.id || idx}
+                className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 bg-white rounded-xl border border-blue-200 text-xs shadow-2xs"
+              >
+                <div className="flex items-start space-x-2.5">
+                  <span className="w-6 h-6 rounded-lg bg-blue-600 text-white font-mono font-bold text-xs flex items-center justify-center flex-shrink-0 mt-0.5">
+                    {idx + 1}
+                  </span>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-semibold text-slate-400 uppercase font-mono">
+                      Exhibit #{idx + 1} • {item.file_name}
+                    </span>
+                    <p className="font-bold text-slate-900 truncate">{item.title}</p>
+                    <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                      {item.file_size ? `${(item.file_size / 1024).toFixed(1)} KB` : ''} • {item.category}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="sm:text-right">
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase font-mono">Evidence ID</span>
+                  <p className="font-mono text-slate-800 font-bold break-all select-all">{item.id}</p>
+                </div>
+
+                <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold text-slate-400 uppercase font-mono flex items-center space-x-1">
+                      <Hash className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Full SHA-256 Cryptographic Hash</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => navigator.clipboard.writeText(item.sha256_hash)}
+                      className="text-[10px] text-blue-600 hover:text-blue-800 font-mono font-semibold flex items-center space-x-1 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Copy hash</span>
+                    </button>
+                  </div>
+                  <p className="font-mono text-blue-900 font-bold break-all select-all text-xs sm:text-sm bg-blue-50/60 p-2.5 rounded-lg border border-blue-100 mt-1">
+                    {item.sha256_hash}
+                  </p>
+                </div>
+              </div>
+            ))}
           </div>
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -520,58 +666,245 @@ export default function IngestEvidenceView({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6">
               {/* Media Selection / Camera */}
               <div>
-                <label className="block text-xs font-bold text-slate-800 mb-2">
-                  Field Evidence Capture (Photo / Video / File) <span className="text-rose-500">*</span>
-                </label>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-xs font-bold text-slate-800">
+                    Field Evidence Capture (Photos / Videos / Files) <span className="text-rose-500">*</span>
+                  </label>
+                  {files.length > 0 && (
+                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 bg-blue-100 text-blue-800 rounded-full">
+                      {files.length} {files.length === 1 ? 'file' : 'files'} attached
+                    </span>
+                  )}
+                </div>
 
+                {/* Hidden input for Camera capture */}
                 <input
                   type="file"
-                  ref={fileInputRef}
-                  onChange={handleFileChange}
-                  accept="image/*,video/*,application/pdf,text/*"
+                  ref={cameraInputRef}
+                  accept="image/*"
+                  capture="environment"
+                  onChange={(e) => {
+                    handleAppendFiles(e.target.files);
+                    e.target.value = '';
+                  }}
                   className="hidden"
                 />
 
-                <div
-                  onClick={() => fileInputRef.current?.click()}
-                  className={`border-2 border-dashed rounded-2xl p-7 text-center cursor-pointer transition ${
-                    selectedFile
-                      ? 'border-emerald-400 bg-emerald-50/30'
-                      : 'border-slate-200 hover:border-slate-400 bg-slate-50/50'
-                  }`}
-                >
-                  {selectedFile ? (
-                    <div className="flex flex-col items-center">
-                      {previewUrl ? (
-                        <img
-                          src={previewUrl}
-                          alt="Seizure preview"
-                          className="h-32 w-auto object-cover rounded-xl mb-2.5 border border-slate-200 shadow-2xs"
-                        />
-                      ) : (
-                        <FileText className="w-12 h-12 text-emerald-600 mb-2.5" />
-                      )}
-                      <p className="text-xs font-bold text-slate-900 truncate max-w-xs">
-                        {selectedFile.name}
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-500 mt-0.5">
-                        {(selectedFile.size / 1024).toFixed(1)} KB • Click to change
-                      </p>
-                    </div>
-                  ) : (
+                {/* Hidden input for Multi-file picker */}
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  accept="image/*,video/*,application/pdf,text/*"
+                  multiple
+                  onChange={(e) => {
+                    handleAppendFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+
+                {files.length === 0 ? (
+                  /* Empty state dropzone */
+                  <div
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onDrop={handleDrop}
+                    className={`border-2 border-dashed rounded-2xl p-7 text-center transition ${
+                      isDragging
+                        ? 'border-blue-500 bg-blue-50/40'
+                        : 'border-slate-200 hover:border-slate-400 bg-slate-50/50'
+                    }`}
+                  >
                     <div className="flex flex-col items-center py-2">
                       <div className="w-14 h-14 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 mb-3 shadow-2xs">
                         <Camera className="w-6 h-6" />
                       </div>
                       <p className="text-xs sm:text-sm font-semibold text-slate-800">
-                        Capture with Camera or Browse Files
+                        Capture Photos or Browse Multiple Files
                       </p>
-                      <p className="text-[11px] text-slate-400 mt-1">
-                        Images (JPG, PNG), Videos (MP4), PDFs, Documents
+                      <p className="text-[11px] text-slate-400 mt-1 max-w-sm">
+                        Sequential camera capture and batch file selection with instant client-side SHA-256 calculation
                       </p>
+                      <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => cameraInputRef.current?.click()}
+                          className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-black hover:bg-slate-800 text-white text-xs font-semibold shadow-xs transition cursor-pointer"
+                        >
+                          <Camera className="w-3.5 h-3.5 text-blue-400" />
+                          <span>Capture Photo</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-xs transition cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5 text-blue-600" />
+                          <span>Add More Files</span>
+                        </button>
+                      </div>
                     </div>
-                  )}
-                </div>
+                  </div>
+                ) : (
+                  /* Multi-file preview grid & controls */
+                  <div
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onDrop={handleDrop}
+                    className="border border-slate-200 rounded-2xl p-3 bg-slate-50/60 space-y-3"
+                  >
+                    {/* Header bar with Action Buttons & Clear */}
+                    <div className="flex items-center justify-between px-1 flex-wrap gap-2">
+                      <div className="flex items-center space-x-1.5">
+                        <ImageIcon className="w-4 h-4 text-emerald-600" />
+                        <span className="text-xs font-bold text-slate-800">
+                          Attached Exhibits ({files.length})
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          (
+                          {(
+                            files.reduce((acc, curr) => acc + curr.size, 0) /
+                            (1024 * 1024)
+                          ).toFixed(2)}{' '}
+                          MB)
+                        </span>
+                      </div>
+
+                      <div className="flex items-center space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => cameraInputRef.current?.click()}
+                          className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg bg-black hover:bg-slate-800 text-white text-xs font-semibold shadow-xs transition cursor-pointer"
+                        >
+                          <Camera className="w-3.5 h-3.5 text-blue-400" />
+                          <span>Capture Another Photo</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-semibold transition cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add More Files</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={clearAllFiles}
+                          className="text-xs text-rose-500 hover:text-rose-700 hover:underline cursor-pointer font-medium px-1"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Attached Exhibits Grid */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-72 overflow-y-auto p-1">
+                      {files.map((item, index) => (
+                        <div
+                          key={item.id}
+                          className="relative rounded-xl border border-slate-200 bg-white shadow-2xs overflow-hidden flex flex-col justify-between"
+                        >
+                          {/* Image or File Preview Box */}
+                          <div className="relative h-28 bg-slate-100 flex items-center justify-center overflow-hidden">
+                            {item.isImage && item.preview ? (
+                              <img
+                                src={item.preview}
+                                alt={item.name}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : item.isVideo ? (
+                              <div className="flex flex-col items-center justify-center text-slate-600">
+                                <Video className="w-7 h-7 text-blue-600 mb-1" />
+                                <span className="text-[10px] font-mono font-bold">VIDEO</span>
+                              </div>
+                            ) : (
+                              <div className="flex flex-col items-center justify-center text-slate-600">
+                                <FileText className="w-7 h-7 text-slate-500 mb-1" />
+                                <span className="text-[10px] font-mono uppercase font-bold">
+                                  {item.name.split('.').pop()}
+                                </span>
+                              </div>
+                            )}
+
+                            {/* Index Badge */}
+                            <span className="absolute top-1.5 left-1.5 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md bg-black/70 text-white backdrop-blur-xs">
+                              #{index + 1}
+                            </span>
+
+                            {/* Remove (X) Button */}
+                            <button
+                              type="button"
+                              onClick={(e) => handleRemoveFile(index, e)}
+                              className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center shadow-xs transition cursor-pointer"
+                              title="Remove this exhibit"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {/* Metadata & Individual SHA-256 Card Footer */}
+                          <div className="p-2 bg-white border-t border-slate-100 space-y-1">
+                            <div className="flex items-center justify-between">
+                              <p className="text-[11px] font-bold text-slate-800 truncate max-w-[130px]" title={item.name}>
+                                {item.name}
+                              </p>
+                              <span className="text-[10px] font-mono text-slate-400">
+                                {(item.size / 1024).toFixed(1)} KB
+                              </span>
+                            </div>
+
+                            {/* Individual SHA-256 Hash Display with Copy Button */}
+                            <div className="bg-slate-50 rounded-lg p-1.5 border border-slate-100 flex items-center justify-between">
+                              <div className="min-w-0 pr-1">
+                                <span className="text-[8px] font-mono text-slate-400 block font-bold">SHA-256:</span>
+                                <span className="text-[9px] font-mono text-blue-700 truncate block select-all font-semibold">
+                                  {item.sha256 ? `${item.sha256.slice(0, 16)}...` : 'Computing...'}
+                                </span>
+                              </div>
+                              {item.sha256 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    navigator.clipboard.writeText(item.sha256);
+                                  }}
+                                  className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer"
+                                  title="Copy full SHA-256 hash"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Bottom Quick Action Strip */}
+                    <div className="flex items-center justify-center space-x-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => cameraInputRef.current?.click()}
+                        className="flex-1 py-2 px-3 border border-dashed border-slate-300 hover:border-black rounded-xl bg-white hover:bg-slate-50 text-center cursor-pointer transition flex items-center justify-center space-x-1.5 text-xs font-semibold text-slate-700"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-slate-800" />
+                        <span>Capture Another Photo</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="flex-1 py-2 px-3 border border-dashed border-blue-200 hover:border-blue-400 rounded-xl bg-white hover:bg-blue-50/50 text-center cursor-pointer transition flex items-center justify-center space-x-1.5 text-xs font-semibold text-blue-700"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Add More Files</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Live GPS Geotag */}
@@ -630,7 +963,13 @@ export default function IngestEvidenceView({
               className="px-10 py-4 rounded-xl bg-black hover:bg-slate-800 text-white font-bold text-sm transition shadow-md flex items-center space-x-2.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               <ShieldCheck className="w-4 h-4" />
-              <span>{uploading ? 'Cryptographically Sealing...' : 'Seal & Ingest Evidence'}</span>
+              <span>
+                {uploading
+                  ? `Sealing ${files.length} Exhibit${files.length > 1 ? 's' : ''}...`
+                  : files.length > 1
+                  ? `Seal & Ingest ${files.length} Exhibits`
+                  : 'Seal & Ingest Evidence'}
+              </span>
             </button>
           </div>
         </form>

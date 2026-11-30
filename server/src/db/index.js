@@ -94,6 +94,7 @@ async function initDatabase() {
       ALTER TABLE evidence ADD COLUMN IF NOT EXISTS review_remarks TEXT;
       ALTER TABLE evidence ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
       ALTER TABLE evidence ADD COLUMN IF NOT EXISTS reviewed_by UUID;
+      ALTER TABLE evidence ADD COLUMN IF NOT EXISTS attachments JSONB DEFAULT '[]'::jsonb;
     `);
 
     // Ensure Genesis block exists in audit_logs

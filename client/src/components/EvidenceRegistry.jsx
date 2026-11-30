@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { resolveMediaUrl } from '../api/axios';
 import {
   Search,
   ChevronDown,
@@ -243,7 +244,7 @@ export default function EvidenceRegistry({
                       hour: '2-digit',
                       minute: '2-digit',
                     });
-                    const streamUrl = `/api/evidence/${item.id}/stream?token=${encodeURIComponent(token)}`;
+                    const streamUrl = resolveMediaUrl(`/api/evidence/${item.id}/stream?token=${encodeURIComponent(token)}`);
 
                     return (
                       <tr
@@ -379,7 +380,7 @@ export default function EvidenceRegistry({
             {evidenceList.map((item, idx) => {
               const priority = getEvidencePriority(item);
               const crimeTypeClass = getCrimeTypePill(item.category || item.title);
-              const streamUrl = `/api/evidence/${item.id}/stream?token=${encodeURIComponent(token)}`;
+              const streamUrl = resolveMediaUrl(`/api/evidence/${item.id}/stream?token=${encodeURIComponent(token)}`);
 
               return (
                 <div

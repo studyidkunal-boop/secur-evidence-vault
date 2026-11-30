@@ -33,6 +33,51 @@ export function getApiBaseUrl(rawUrl = import.meta.env.VITE_API_URL || import.me
 
 export const API_BASE_URL = getApiBaseUrl();
 
+/**
+ * Returns the backend root URL without trailing /api, ensuring relative resources
+ * like /uploads/... or /api/... always resolve to the actual server instead of Vercel.
+ */
+export function getBackendBaseUrl(rawUrl = import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL) {
+  if (!rawUrl || typeof rawUrl !== 'string') {
+    // When deployed on Vercel and env is not provided, default to the Render backend origin
+    if (typeof window !== 'undefined' && window.location.hostname.includes('vercel.app')) {
+      return 'https://secur-evidence-vault.onrender.com';
+    }
+    return '';
+  }
+
+  let trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (trimmed.endsWith('/api')) {
+    trimmed = trimmed.slice(0, -4).replace(/\/+$/, '');
+  }
+  return trimmed;
+}
+
+export const BACKEND_BASE_URL = getBackendBaseUrl();
+
+/**
+ * Ensures any media URL (whether relative /uploads/..., /api/..., or full URL)
+ * is resolved against the full backend base URL, never against the Vercel frontend domain.
+ */
+export function resolveMediaUrl(path) {
+  if (!path) return '';
+  if (
+    path.startsWith('http://') ||
+    path.startsWith('https://') ||
+    path.startsWith('blob:') ||
+    path.startsWith('data:')
+  ) {
+    return path;
+  }
+
+  const base = BACKEND_BASE_URL;
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (!base) {
+    return cleanPath;
+  }
+  return `${base}${cleanPath}`;
+}
+
 // API base client with automatic credentials (cookies) handling
 const api = axios.create({
   baseURL: API_BASE_URL,

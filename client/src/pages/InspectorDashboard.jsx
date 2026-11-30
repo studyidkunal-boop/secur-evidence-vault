@@ -184,8 +184,12 @@ export default function InspectorDashboard() {
             <div className="pt-2">
               <IngestEvidenceView
                 initialData={resubmitTarget}
-                onSuccess={(newRecord) => {
-                  setEvidenceList((prev) => [newRecord, ...prev]);
+                onSuccess={(newRecord, allRecords) => {
+                  if (allRecords && allRecords.length > 0) {
+                    setEvidenceList((prev) => [...allRecords, ...prev]);
+                  } else if (newRecord) {
+                    setEvidenceList((prev) => [newRecord, ...prev]);
+                  }
                   setResubmitTarget(null);
                 }}
                 onNavigateRegistry={() => {

@@ -9,16 +9,45 @@ const storage = multer.memoryStorage();
 const upload = multer({
   storage,
   limits: {
-    fileSize: 50 * 1024 * 1024, // 50 Megabytes limit
+    fileSize: 50 * 1024 * 1024, // 50 Megabytes limit per file
+    files: 25, // Allow up to 25 files in a single ingestion batch
   },
 });
 
-// 1. Upload evidence file (Inspector only)
+// Middleware supporting upload.array('files', 20) while seamlessly accepting single 'file' if sent
+const uploadEvidenceMiddleware = (req, res, next) => {
+  upload.fields([
+    { name: 'files', maxCount: 20 },
+    { name: 'file', maxCount: 1 },
+  ])(req, res, (err) => {
+    if (err) {
+      // Graceful fallback to upload.any() if field naming differs
+      return upload.any()(req, res, (anyErr) => {
+        if (anyErr) return next(anyErr);
+        req.files = req.files || [];
+        next();
+      });
+    }
+
+    const combined = [];
+    if (req.files) {
+      if (Array.isArray(req.files.files)) combined.push(...req.files.files);
+      if (Array.isArray(req.files.file)) combined.push(...req.files.file);
+    }
+    if (req.file && !combined.includes(req.file)) {
+      combined.push(req.file);
+    }
+    req.files = combined;
+    next();
+  });
+};
+
+// 1. Upload evidence file(s) (Inspector only - supports upload.array('files', 20) & single file)
 router.post(
   '/upload',
   authenticate,
   authorize(['INSPECTOR']),
-  upload.single('file'),
+  uploadEvidenceMiddleware,
   evidenceController.uploadEvidence
 );
 

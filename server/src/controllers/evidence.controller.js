@@ -62,11 +62,12 @@ const uploadEvidenceSchema = z.object({
  */
 async function uploadEvidence(req, res) {
   try {
-    // 1. Validate that a file exists in the request
-    if (!req.file || !req.file.buffer) {
+    // 1. Validate that at least one file exists in the request (supports single or multiple files)
+    const files = req.files && req.files.length > 0 ? req.files : req.file ? [req.file] : [];
+    if (files.length === 0) {
       return res.status(400).json({
         success: false,
-        error: 'No file provided. Please attach a digital evidence file.',
+        error: 'No file provided. Please attach at least one digital evidence file.',
       });
     }
 
@@ -117,50 +118,6 @@ async function uploadEvidence(req, res) {
     } = validation.data;
     const latitude = req.body.latitude ? parseFloat(req.body.latitude) : null;
     const longitude = req.body.longitude ? parseFloat(req.body.longitude) : null;
-    const fileBuffer = req.file.buffer;
-    const originalName = req.file.originalname;
-    const mimeType = req.file.mimetype;
-    const fileSize = req.file.size;
-
-    // 3. Generate SHA-256 hash using Node's built-in crypto module
-    const sha256_hash = crypto
-      .createHash('sha256')
-      .update(fileBuffer)
-      .digest('hex');
-
-    // 4. Construct unique partitioned storage path for the file
-    const sanitizedFileName = path
-      .basename(originalName)
-      .replace(/[^a-zA-Z0-9._-]/g, '_');
-    const sanitizedCaseNumber = case_number.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const uniqueSuffix = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-    const storagePath = `evidence/${sanitizedCaseNumber}/${uniqueSuffix}-${sanitizedFileName}`;
-
-    // 5. Upload file buffer directly to Supabase Storage private bucket
-    const bucketName = process.env.SUPABASE_BUCKET_NAME || 'evidence-vault-private';
-    
-    const { data: uploadData, error: uploadError } = await supabase.storage
-      .from(bucketName)
-      .upload(storagePath, fileBuffer, {
-        contentType: mimeType,
-        upsert: false,
-      });
-
-    if (uploadError) {
-      // If bucket does not exist yet, attempt automatic creation and retry upload
-      if (uploadError.statusCode === '404' || uploadError.message?.includes('not found')) {
-        await supabase.storage.createBucket(bucketName, { public: false });
-        const retry = await supabase.storage.from(bucketName).upload(storagePath, fileBuffer, {
-          contentType: mimeType,
-          upsert: false,
-        });
-        if (retry.error) {
-          throw new Error(`Supabase Storage upload failed: ${retry.error.message}`);
-        }
-      } else {
-        throw new Error(`Supabase Storage upload failed: ${uploadError.message}`);
-      }
-    }
 
     // Determine uploaded_by user id from authenticated session
     let userId = req.user?.id;
@@ -169,102 +126,188 @@ async function uploadEvidence(req, res) {
       userId = defaultUser.rows[0]?.id;
     }
 
-    // 6. Insert new record into PostgreSQL evidence table with full legal seizure fields
-    const insertEvidenceQuery = `
-      INSERT INTO evidence (
+    const bucketName = process.env.SUPABASE_BUCKET_NAME || 'evidence-vault-private';
+    const uploadedExhibits = [];
+
+    // Process each uploaded file in the batch
+    for (let i = 0; i < files.length; i++) {
+      const currentFile = files[i];
+      const fileBuffer = currentFile.buffer;
+      const originalName = currentFile.originalname || `evidence_file_${i + 1}`;
+      const mimeType = currentFile.mimetype || 'application/octet-stream';
+      const fileSize = currentFile.size || fileBuffer.length;
+
+      // 3. Generate SHA-256 hash using Node's built-in crypto module
+      const sha256_hash = crypto
+        .createHash('sha256')
+        .update(fileBuffer)
+        .digest('hex');
+
+      // 4. Construct unique partitioned storage path for the file
+      const sanitizedFileName = path
+        .basename(originalName)
+        .replace(/[^a-zA-Z0-9._-]/g, '_');
+      const sanitizedCaseNumber = case_number.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const uniqueSuffix = `${Date.now()}-${i}-${crypto.randomBytes(4).toString('hex')}`;
+      const storagePath = `evidence/${sanitizedCaseNumber}/${uniqueSuffix}-${sanitizedFileName}`;
+
+      // 5. Upload file buffer directly to Supabase Storage private bucket
+      const { data: uploadData, error: uploadError } = await supabase.storage
+        .from(bucketName)
+        .upload(storagePath, fileBuffer, {
+          contentType: mimeType,
+          upsert: false,
+        });
+
+      if (uploadError) {
+        // If bucket does not exist yet, attempt automatic creation and retry upload
+        if (uploadError.statusCode === '404' || uploadError.message?.includes('not found')) {
+          await supabase.storage.createBucket(bucketName, { public: false });
+          const retry = await supabase.storage.from(bucketName).upload(storagePath, fileBuffer, {
+            contentType: mimeType,
+            upsert: false,
+          });
+          if (retry.error) {
+            throw new Error(`Supabase Storage upload failed: ${retry.error.message}`);
+          }
+        } else {
+          throw new Error(`Supabase Storage upload failed: ${uploadError.message}`);
+        }
+      }
+
+      // Title formatting for multiple exhibits
+      const exhibitTitle =
+        files.length > 1
+          ? `${title} (Item ${i + 1} of ${files.length})`
+          : title;
+
+      // 6. Insert new record into PostgreSQL evidence table with full legal seizure fields
+      const insertEvidenceQuery = `
+        INSERT INTO evidence (
+          case_number,
+          title,
+          description,
+          file_name,
+          mime_type,
+          file_size,
+          storage_path,
+          sha256_hash,
+          uploaded_by,
+          latitude,
+          longitude,
+          category,
+          serial_number,
+          seizure_address,
+          witness_name,
+          witness_contact,
+          status
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'PENDING')
+        RETURNING *;
+      `;
+
+      const evidenceResult = await pool.query(insertEvidenceQuery, [
         case_number,
-        title,
+        exhibitTitle,
         description,
-        file_name,
-        mime_type,
-        file_size,
-        storage_path,
+        originalName,
+        mimeType,
+        fileSize,
+        storagePath,
         sha256_hash,
-        uploaded_by,
+        userId,
         latitude,
         longitude,
         category,
-        serial_number,
+        serial_number || null,
         seizure_address,
         witness_name,
-        witness_contact,
-        status
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'PENDING')
-      RETURNING *;
-    `;
+        witness_contact || null,
+      ]);
 
-    const evidenceResult = await pool.query(insertEvidenceQuery, [
-      case_number,
-      title,
-      description,
-      originalName,
-      mimeType,
-      fileSize,
-      storagePath,
-      sha256_hash,
-      userId,
-      latitude,
-      longitude,
-      category,
-      serial_number || null,
-      seizure_address,
-      witness_name,
-      witness_contact || null,
-    ]);
+      const evidence = evidenceResult.rows[0];
+      uploadedExhibits.push(evidence);
 
-    const evidence = evidenceResult.rows[0];
-
-    // 7. Insert audit record into audit_logs table (action: EVIDENCE_INGESTED)
-    try {
-      await auditService.logEvent({
-        req,
-        userId: userId,
-        role: req.user?.role || 'INSPECTOR',
-        action: 'EVIDENCE_INGESTED',
-        evidenceId: evidence.id,
-        metadata: {
-          case_number: evidence.case_number,
-          title: evidence.title,
-          category: evidence.category,
-          serial_number: evidence.serial_number,
-          seizure_address: evidence.seizure_address,
-          witness_name: evidence.witness_name,
-          witness_contact: evidence.witness_contact,
-          file_name: evidence.file_name,
-          file_size: evidence.file_size,
-          sha256_hash: sha256_hash,
-          storage_path: evidence.storage_path,
-          latitude: evidence.latitude,
-          longitude: evidence.longitude,
-        },
-      });
-    } catch (auditErr) {
-      console.error('[Audit Log Warning]:', auditErr.message);
-    }
-
-    // 8. Emit real-time notification to all connected clients via Socket.io
-    try {
-      const io = req.app.get('io');
-      if (io) {
-        io.emit('new-evidence', {
-          id: evidence.id,
-          case_number: evidence.case_number,
-          title: evidence.title,
-          status: evidence.status,
-          created_at: evidence.created_at,
-          uploaded_by: evidence.uploaded_by,
+      // 7. Insert audit record into audit_logs table (action: EVIDENCE_INGESTED)
+      try {
+        await auditService.logEvent({
+          req,
+          userId: userId,
+          role: req.user?.role || 'INSPECTOR',
+          action: 'EVIDENCE_INGESTED',
+          evidenceId: evidence.id,
+          metadata: {
+            case_number: evidence.case_number,
+            title: evidence.title,
+            category: evidence.category,
+            serial_number: evidence.serial_number,
+            seizure_address: evidence.seizure_address,
+            witness_name: evidence.witness_name,
+            witness_contact: evidence.witness_contact,
+            file_name: evidence.file_name,
+            file_size: evidence.file_size,
+            sha256_hash: sha256_hash,
+            storage_path: evidence.storage_path,
+            latitude: evidence.latitude,
+            longitude: evidence.longitude,
+            batch_index: i + 1,
+            batch_total: files.length,
+          },
         });
-        console.log(`📢 [Socket.io] Emitted 'new-evidence' for Case: ${evidence.case_number}`);
+      } catch (auditErr) {
+        console.error('[Audit Log Warning]:', auditErr.message);
       }
-    } catch (socketErr) {
-      console.error('[Socket.io Warning]: Failed to emit new-evidence event:', socketErr.message);
+
+      // 8. Emit real-time notification to all connected clients via Socket.io
+      try {
+        const io = req.app.get('io');
+        if (io) {
+          io.emit('new-evidence', {
+            id: evidence.id,
+            case_number: evidence.case_number,
+            title: evidence.title,
+            status: evidence.status,
+            created_at: evidence.created_at,
+            uploaded_by: evidence.uploaded_by,
+          });
+        }
+      } catch (socketErr) {
+        console.error('[Socket.io Warning]: Failed to emit new-evidence event:', socketErr.message);
+      }
     }
+
+    // Link all uploaded exhibits under attachments JSON for the case
+    const attachments = uploadedExhibits.map((item, idx) => ({
+      id: item.id,
+      file_name: item.file_name,
+      mime_type: item.mime_type,
+      file_size: item.file_size,
+      storage_path: item.storage_path,
+      sha256_hash: item.sha256_hash,
+      title: item.title,
+      index: idx,
+    }));
+
+    try {
+      await pool.query('UPDATE evidence SET attachments = $1 WHERE case_number = $2', [
+        JSON.stringify(attachments),
+        case_number,
+      ]);
+      if (uploadedExhibits[0]) {
+        uploadedExhibits[0].attachments = attachments;
+      }
+    } catch (attErr) {
+      console.warn('[Attachments Save Warning]:', attErr.message);
+    }
+
+    console.log(`📢 Ingested ${uploadedExhibits.length} exhibit(s) for Case: ${case_number}`);
 
     // 9. Return 201 JSON response with success message and evidence data
     return res.status(201).json({
       success: true,
-      message: 'Evidence successfully ingested and cryptographically sealed with SHA-256.',
-      evidence,
+      message: `${uploadedExhibits.length} digital evidence exhibit(s) successfully ingested and cryptographically sealed with SHA-256.`,
+      count: uploadedExhibits.length,
+      evidence: uploadedExhibits[0],
+      allEvidence: uploadedExhibits,
     });
   } catch (err) {
     console.error('[Upload Evidence Error]:', err);
@@ -442,6 +485,51 @@ async function getEvidenceById(req, res) {
         error: 'Access denied: Judicial review is restricted to verified, approved evidence.',
       });
     }
+
+    // Collect all exhibits and attachments associated with this case
+    let attachments = [];
+    if (Array.isArray(evidence.attachments) && evidence.attachments.length > 0) {
+      attachments = evidence.attachments;
+    } else {
+      const caseExhibitsRes = await query(
+        `SELECT id, case_number, title, file_name, mime_type, file_size, storage_path, sha256_hash, status, created_at
+         FROM evidence
+         WHERE case_number = $1
+         ORDER BY created_at ASC`,
+        [evidence.case_number]
+      );
+      attachments = caseExhibitsRes.rows.map((row, idx) => ({
+        id: row.id,
+        file_name: row.file_name,
+        mime_type: row.mime_type,
+        file_size: row.file_size,
+        storage_path: row.storage_path,
+        sha256_hash: row.sha256_hash,
+        title: row.title,
+        status: row.status,
+        created_at: row.created_at,
+        index: idx,
+      }));
+    }
+
+    if (attachments.length === 0) {
+      attachments = [
+        {
+          id: evidence.id,
+          file_name: evidence.file_name,
+          mime_type: evidence.mime_type,
+          file_size: evidence.file_size,
+          storage_path: evidence.storage_path,
+          sha256_hash: evidence.sha256_hash,
+          title: evidence.title,
+          status: evidence.status,
+          created_at: evidence.created_at,
+          index: 0,
+        },
+      ];
+    }
+
+    evidence.attachments = attachments;
 
     return res.status(200).json({
       success: true,
@@ -1087,7 +1175,7 @@ async function streamEvidence(req, res) {
     }
 
     const checkQuery = `
-      SELECT id, case_number, title, file_name, mime_type, file_size, storage_path, sha256_hash, status, uploaded_by
+      SELECT id, case_number, title, file_name, mime_type, file_size, storage_path, sha256_hash, status, uploaded_by, attachments
       FROM evidence
       WHERE id = $1;
     `;
@@ -1146,8 +1234,34 @@ async function streamEvidence(req, res) {
       });
     }
 
-    // 1. Download raw file buffer from private storage
-    const rawBuffer = await storageService.downloadFile(evidence.storage_path);
+    // Determine target file to stream: primary file or specific attachment
+    let targetStoragePath = evidence.storage_path;
+    let targetFileName = evidence.file_name;
+    let targetMimeType = evidence.mime_type;
+    let targetSha256 = evidence.sha256_hash;
+
+    if (req.query.attachmentIndex !== undefined) {
+      const idx = parseInt(req.query.attachmentIndex, 10);
+      let attList = [];
+      if (Array.isArray(evidence.attachments) && evidence.attachments.length > 0) {
+        attList = evidence.attachments;
+      } else {
+        const caseRes = await query(
+          'SELECT id, file_name, mime_type, storage_path, sha256_hash FROM evidence WHERE case_number = $1 ORDER BY created_at ASC',
+          [evidence.case_number]
+        );
+        attList = caseRes.rows;
+      }
+      if (!isNaN(idx) && attList[idx]) {
+        targetStoragePath = attList[idx].storage_path;
+        targetFileName = attList[idx].file_name;
+        targetMimeType = attList[idx].mime_type;
+        targetSha256 = attList[idx].sha256_hash;
+      }
+    }
+
+    // 1. Download raw file buffer from storage
+    const rawBuffer = await storageService.downloadFile(targetStoragePath);
 
     // 2. Prepare watermark context
     const watermarkInfo = {
@@ -1155,33 +1269,37 @@ async function streamEvidence(req, res) {
       badgeId: req.user.badge_id,
       timestamp: new Date().toISOString(),
       caseNumber: evidence.case_number,
-      sha256Hash: evidence.sha256_hash,
+      sha256Hash: targetSha256,
     };
 
     let responseBuffer = rawBuffer;
-    let contentType = evidence.mime_type;
+    let contentType = targetMimeType || 'application/octet-stream';
 
     // 3. Apply appropriate watermarking based on media type
     if (
-      evidence.mime_type.startsWith('image/') &&
-      ['image/jpeg', 'image/png', 'image/webp', 'image/tiff'].includes(evidence.mime_type)
+      targetMimeType?.startsWith('image/') &&
+      ['image/jpeg', 'image/png', 'image/webp', 'image/tiff'].includes(targetMimeType)
     ) {
       responseBuffer = await watermarkImage(rawBuffer, watermarkInfo);
     } else if (
-      evidence.mime_type.startsWith('text/') ||
-      evidence.mime_type === 'application/json'
+      targetMimeType?.startsWith('text/') ||
+      targetMimeType === 'application/json'
     ) {
       responseBuffer = watermarkText(rawBuffer, watermarkInfo);
     }
 
-    // 4. Set security & watermark headers (Content-Disposition: inline strictly prevents downloads)
+    // 4. Set security, cross-origin framing & watermark headers
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
+    res.removeHeader('X-Frame-Options'); // Allow framing under CSP frame-ancestors
+
     res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Disposition', `inline; filename="court_view_${evidence.file_name}"`);
+    res.setHeader('Content-Disposition', `inline; filename="court_view_${targetFileName}"`);
     res.setHeader('X-Watermark-User', req.user.name);
     res.setHeader('X-Watermark-Badge', req.user.badge_id);
     res.setHeader('X-Watermark-Timestamp', watermarkInfo.timestamp);
     res.setHeader('X-Watermark-Case', evidence.case_number);
-    res.setHeader('X-Watermark-Hash', evidence.sha256_hash);
+    res.setHeader('X-Watermark-Hash', targetSha256);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
 

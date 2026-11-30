@@ -5,7 +5,7 @@ import VerificationResultCard from '../components/VerificationResultCard';
 import AuditTimelineModal from '../components/AuditTimelineModal';
 import { useAuth } from '../context/AuthContext';
 import { LEGAL_LABEL, LEGAL_SHORT_LABEL } from '../config/legalConfig';
-import api from '../api/axios';
+import api, { resolveMediaUrl } from '../api/axios';
 import {
   ArrowLeft,
   ShieldCheck,
@@ -34,6 +34,8 @@ import {
   FileDown,
   Maximize2,
   CheckCheck,
+  ExternalLink,
+  Video,
 } from 'lucide-react';
 
 export default function EvidenceDetail() {
@@ -266,7 +268,35 @@ export default function EvidenceDetail() {
     }
   }
 
-  const streamUrl = `/api/evidence/${id}/stream?token=${encodeURIComponent(token)}`;
+  // Gather all attachments/exhibits for this case
+  const attachmentsList = Array.isArray(evidence?.attachments) && evidence.attachments.length > 0
+    ? evidence.attachments
+    : evidence
+    ? [
+        {
+          id: evidence.id,
+          file_name: evidence.file_name,
+          mime_type: evidence.mime_type,
+          file_size: evidence.file_size,
+          storage_path: evidence.storage_path,
+          sha256_hash: evidence.sha256_hash,
+          title: evidence.title,
+          index: 0,
+        },
+      ]
+    : [];
+
+  const activeAttachment = attachmentsList[selectedMediaPreview] || attachmentsList[0] || evidence;
+
+  const activeStreamEndpoint =
+    activeAttachment?.id && activeAttachment.id !== evidence?.id
+      ? `/api/evidence/${activeAttachment.id}/stream?token=${encodeURIComponent(token)}`
+      : activeAttachment?.index !== undefined && activeAttachment.index !== 0
+      ? `/api/evidence/${id}/stream?attachmentIndex=${activeAttachment.index}&token=${encodeURIComponent(token)}`
+      : `/api/evidence/${id}/stream?token=${encodeURIComponent(token)}`;
+
+  // Ensures preview URL always uses the full backend base URL, never resolves against Vercel domain
+  const streamUrl = resolveMediaUrl(activeStreamEndpoint);
 
   // Formatted date string
   const formattedDate = evidence?.created_at
@@ -527,10 +557,15 @@ export default function EvidenceDetail() {
                   )}
                 </div>
 
-                {/* 7. Digital Evidence Thumbnails Section matching Reference Image 1 */}
+                {/* 7. Digital Evidence Thumbnails Section - Clickable Exhibit Cards */}
                 <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-2xs">
                   <div className="flex items-center justify-between mb-3">
-                    <h3 className="text-xs font-bold text-slate-900">Digital evidence</h3>
+                    <div className="flex items-center space-x-2">
+                      <h3 className="text-xs font-bold text-slate-900">Digital evidence</h3>
+                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                        {attachmentsList.length} {attachmentsList.length === 1 ? 'file' : 'files'}
+                      </span>
+                    </div>
                     <button
                       onClick={() => setShowFullViewer(!showFullViewer)}
                       className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 flex items-center space-x-1 cursor-pointer"
@@ -540,112 +575,125 @@ export default function EvidenceDetail() {
                     </button>
                   </div>
 
-                  {/* Horizontal Scrollable Thumbnails matching the 4-card preview in Reference Image 1 */}
+                  {/* Clickable Multi-Exhibit Cards Grid */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    {/* Media item 1: Primary Evidence */}
-                    <div
-                      onClick={() => setSelectedMediaPreview(0)}
-                      className={`relative group rounded-2xl overflow-hidden border aspect-[4/3] bg-slate-950 cursor-pointer transition ${
-                        selectedMediaPreview === 0
-                          ? 'ring-2 ring-black border-transparent shadow-sm'
-                          : 'border-slate-200 hover:border-slate-400'
-                      }`}
-                    >
-                      {evidence.mime_type?.startsWith('image/') || contentData?.type === 'IMAGE' ? (
-                        <img
-                          src={streamUrl}
-                          alt="Seizure Evidence"
-                          className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center p-3 text-slate-400">
-                          <FileText className="w-8 h-8 text-slate-300 mb-1" />
-                          <span className="text-[10px] font-mono text-center text-slate-400 truncate max-w-full">
-                            {evidence.file_name}
-                          </span>
+                    {attachmentsList.map((item, idx) => {
+                      const isSelected = selectedMediaPreview === idx;
+                      const isImg = item.mime_type?.startsWith('image/');
+                      const isVid = item.mime_type?.startsWith('video/');
+                      const isDocPdf = item.mime_type === 'application/pdf' || item.file_name?.endsWith('.pdf');
+                      const itemStreamEndpoint =
+                        item.id && item.id !== evidence.id
+                          ? `/api/evidence/${item.id}/stream?token=${encodeURIComponent(token)}`
+                          : item.index !== undefined && item.index !== 0
+                          ? `/api/evidence/${id}/stream?attachmentIndex=${item.index}&token=${encodeURIComponent(token)}`
+                          : `/api/evidence/${id}/stream?token=${encodeURIComponent(token)}`;
+                      const itemResolvedUrl = resolveMediaUrl(itemStreamEndpoint);
+
+                      return (
+                        <div
+                          key={item.id || idx}
+                          onClick={() => {
+                            setSelectedMediaPreview(idx);
+                            setShowFullViewer(true);
+                          }}
+                          className={`relative group rounded-2xl overflow-hidden border aspect-[4/3] bg-slate-950 cursor-pointer transition flex flex-col justify-between ${
+                            isSelected
+                              ? 'ring-2 ring-blue-600 border-transparent shadow-md'
+                              : 'border-slate-200 hover:border-slate-400'
+                          }`}
+                        >
+                          {isImg ? (
+                            <img
+                              src={itemResolvedUrl}
+                              alt={item.file_name}
+                              className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                            />
+                          ) : isVid ? (
+                            <div className="w-full h-full flex flex-col items-center justify-center p-3 text-slate-300 bg-slate-900">
+                              <Video className="w-7 h-7 text-blue-400 mb-1" />
+                              <span className="text-[10px] font-mono text-center truncate max-w-full">
+                                {item.file_name}
+                              </span>
+                            </div>
+                          ) : isDocPdf ? (
+                            <div className="w-full h-full flex flex-col items-center justify-center p-3 text-slate-300 bg-slate-900">
+                              <FileText className="w-7 h-7 text-rose-400 mb-1" />
+                              <span className="text-[10px] font-mono text-center truncate max-w-full">
+                                {item.file_name}
+                              </span>
+                              <span className="text-[9px] font-mono text-slate-400">PDF Document</span>
+                            </div>
+                          ) : (
+                            <div className="w-full h-full flex flex-col items-center justify-center p-3 text-slate-300 bg-slate-900">
+                              <FileText className="w-7 h-7 text-slate-400 mb-1" />
+                              <span className="text-[10px] font-mono text-center truncate max-w-full">
+                                {item.file_name}
+                              </span>
+                            </div>
+                          )}
+
+                          {/* Index & Caption Overlay */}
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/30 flex flex-col justify-between p-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-black/70 text-white">
+                                #{idx + 1}
+                              </span>
+                              {isSelected && (
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-600 text-white">
+                                  ACTIVE
+                                </span>
+                              )}
+                            </div>
+                            <div>
+                              <p className="text-[10px] font-medium text-white truncate">{item.file_name}</p>
+                              <p className="text-[8px] font-mono text-slate-300 truncate">
+                                {item.sha256_hash ? `${item.sha256_hash.slice(0, 10)}...` : ''}
+                              </p>
+                            </div>
+                          </div>
                         </div>
-                      )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition flex items-end p-2">
-                        <span className="text-[10px] font-mono text-white">Seizure Photo #1</span>
-                      </div>
-                    </div>
-
-                    {/* Media item 2: Seizure Context / Panchanama */}
-                    <div
-                      onClick={() => setSelectedMediaPreview(1)}
-                      className={`relative group rounded-2xl overflow-hidden border aspect-[4/3] bg-slate-900 cursor-pointer transition ${
-                        selectedMediaPreview === 1
-                          ? 'ring-2 ring-black border-transparent shadow-sm'
-                          : 'border-slate-200 hover:border-slate-400'
-                      }`}
-                    >
-                      <div className="w-full h-full flex flex-col items-center justify-center p-3 text-slate-400 bg-slate-800">
-                        <Scale className="w-7 h-7 text-cyan-400 mb-1" />
-                        <span className="text-[10px] font-medium text-slate-200 text-center">
-                          Panchanama Seizure
-                        </span>
-                        <span className="text-[9px] font-mono text-slate-400">Section 65B</span>
-                      </div>
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition flex items-end p-2">
-                        <span className="text-[10px] font-mono text-white">Field Seal</span>
-                      </div>
-                    </div>
-
-                    {/* Media item 3: Cryptographic Geotag Anchor */}
-                    <div
-                      onClick={() => setSelectedMediaPreview(2)}
-                      className={`relative group rounded-2xl overflow-hidden border aspect-[4/3] bg-slate-900 cursor-pointer transition ${
-                        selectedMediaPreview === 2
-                          ? 'ring-2 ring-black border-transparent shadow-sm'
-                          : 'border-slate-200 hover:border-slate-400'
-                      }`}
-                    >
-                      <div className="w-full h-full flex flex-col items-center justify-center p-3 bg-slate-900">
-                        <MapPin className="w-7 h-7 text-emerald-400 mb-1" />
-                        <span className="text-[10px] font-medium text-slate-200 text-center">
-                          GPS Coordinate Seal
-                        </span>
-                        <span className="text-[9px] font-mono text-slate-400">Anchor #882</span>
-                      </div>
-                    </div>
-
-                    {/* Media item 4: Forensic Buffer Stream */}
-                    <div
-                      onClick={() => {
-                        setSelectedMediaPreview(3);
-                        setShowFullViewer(true);
-                      }}
-                      className={`relative group rounded-2xl overflow-hidden border aspect-[4/3] bg-slate-900 cursor-pointer transition ${
-                        selectedMediaPreview === 3
-                          ? 'ring-2 ring-black border-transparent shadow-sm'
-                          : 'border-slate-200 hover:border-slate-400'
-                      }`}
-                    >
-                      <div className="w-full h-full flex flex-col items-center justify-center p-3 bg-slate-950">
-                        <Eye className="w-7 h-7 text-blue-400 mb-1" />
-                        <span className="text-[10px] font-medium text-slate-200 text-center">
-                          Forensic Stream
-                        </span>
-                        <span className="text-[9px] font-mono text-slate-400">Inspect Buffer</span>
-                      </div>
-                    </div>
+                      );
+                    })}
                   </div>
 
                   {/* Expandable Forensic Exhibit Reader View */}
                   {showFullViewer && (
                     <div className="mt-4 pt-4 border-t border-slate-100">
-                      <div className="flex items-center justify-between pb-3">
-                        <div className="text-xs font-mono font-bold text-slate-800">
-                          {evidence.file_name} • {(evidence.file_size / 1024).toFixed(1)} KB • {evidence.mime_type}
+                      {/* Viewer Header with Fallback Open File / Download Link */}
+                      <div className="flex items-center justify-between pb-3 flex-wrap gap-2">
+                        <div className="text-xs font-mono font-bold text-slate-800 flex items-center space-x-2">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px]">
+                            Exhibit #{selectedMediaPreview + 1}
+                          </span>
+                          <span>{activeAttachment.file_name}</span>
+                          <span className="text-slate-400 font-normal">
+                            • {(activeAttachment.file_size / 1024).toFixed(1)} KB • {activeAttachment.mime_type}
+                          </span>
                         </div>
-                        {contentData?.type === 'TEXT' && (
-                          <button
-                            onClick={() => setShowLineNumbers(!showLineNumbers)}
-                            className="text-[11px] font-mono text-slate-600 hover:text-black underline cursor-pointer"
+
+                        <div className="flex items-center space-x-2">
+                          {/* Open File / Download Fallback Link */}
+                          <a
+                            href={streamUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition border border-slate-300 shadow-2xs"
+                            title="Open raw file in new tab or download directly"
                           >
-                            {showLineNumbers ? 'Hide Line Numbers' : 'Show Line Numbers'}
-                          </button>
-                        )}
+                            <ExternalLink className="w-3.5 h-3.5 text-blue-600" />
+                            <span>Open File / Download</span>
+                          </a>
+
+                          {contentData?.type === 'TEXT' && (
+                            <button
+                              onClick={() => setShowLineNumbers(!showLineNumbers)}
+                              className="text-[11px] font-mono text-slate-600 hover:text-black underline cursor-pointer"
+                            >
+                              {showLineNumbers ? 'Hide Line Numbers' : 'Show Line Numbers'}
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {contentData?.type === 'TEXT' ? (
@@ -665,20 +713,42 @@ export default function EvidenceDetail() {
                             <div className="text-slate-500 italic py-4 text-center">Empty text exhibit</div>
                           )}
                         </div>
-                      ) : evidence.mime_type?.startsWith('image/') || contentData?.type === 'IMAGE' ? (
+                      ) : activeAttachment.mime_type?.startsWith('image/') || contentData?.type === 'IMAGE' ? (
                         <div className="rounded-xl overflow-hidden bg-black flex justify-center p-2">
                           <img
                             src={streamUrl}
                             alt="Forensic Evidence Stream"
-                            className="max-h-80 w-auto object-contain rounded-lg"
+                            className="max-h-96 w-auto object-contain rounded-lg"
+                          />
+                        </div>
+                      ) : activeAttachment.mime_type?.startsWith('video/') ? (
+                        <div className="rounded-xl overflow-hidden bg-black flex justify-center p-2">
+                          <video
+                            src={streamUrl}
+                            controls
+                            className="max-h-96 w-full rounded-lg"
                           />
                         </div>
                       ) : (
-                        <iframe
-                          src={streamUrl}
-                          title="Forensic Document Viewer"
-                          className="w-full h-80 rounded-xl border border-slate-200 bg-white"
-                        />
+                        <div className="space-y-2">
+                          <iframe
+                            src={streamUrl}
+                            title="Forensic Document Viewer"
+                            className="w-full h-96 rounded-xl border border-slate-200 bg-white"
+                          />
+                          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs text-slate-600">
+                            <span>Having difficulty previewing this PDF or document in frame?</span>
+                            <a
+                              href={streamUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-600 font-semibold hover:underline inline-flex items-center space-x-1"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Download / Open Fullscreen</span>
+                            </a>
+                          </div>
+                        </div>
                       )}
                     </div>
                   )}
@@ -713,26 +783,52 @@ export default function EvidenceDetail() {
                   </div>
 
                   <div>
-                    <div className="text-xs font-bold text-slate-900 mb-2">Digital evidence</div>
-                    <div className="flex items-center space-x-2">
-                      <div className="w-12 h-12 rounded-xl bg-slate-900 overflow-hidden border border-slate-200 flex-shrink-0">
-                        {evidence.mime_type?.startsWith('image/') ? (
-                          <img src={streamUrl} alt="Thumbnail 1" className="w-full h-full object-cover" />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-slate-400">
-                            <FileText className="w-5 h-5" />
+                    <div className="text-xs font-bold text-slate-900 mb-2">
+                      Digital evidence ({attachmentsList.length})
+                    </div>
+                    <div className="flex items-center space-x-2 overflow-x-auto pb-1">
+                      {attachmentsList.map((item, idx) => {
+                        const isSelected = selectedMediaPreview === idx;
+                        const itemStreamEndpoint =
+                          item.id && item.id !== evidence.id
+                            ? `/api/evidence/${item.id}/stream?token=${encodeURIComponent(token)}`
+                            : item.index !== undefined && item.index !== 0
+                            ? `/api/evidence/${id}/stream?attachmentIndex=${item.index}&token=${encodeURIComponent(token)}`
+                            : `/api/evidence/${id}/stream?token=${encodeURIComponent(token)}`;
+                        const itemResolvedUrl = resolveMediaUrl(itemStreamEndpoint);
+                        const isImg = item.mime_type?.startsWith('image/');
+
+                        return (
+                          <div
+                            key={item.id || idx}
+                            onClick={() => {
+                              setSelectedMediaPreview(idx);
+                              setShowFullViewer(true);
+                            }}
+                            className={`w-12 h-12 rounded-xl overflow-hidden border cursor-pointer flex-shrink-0 relative transition ${
+                              isSelected
+                                ? 'ring-2 ring-blue-600 border-transparent shadow-xs'
+                                : 'border-slate-200 hover:border-slate-400'
+                            }`}
+                            title={item.file_name}
+                          >
+                            {isImg ? (
+                              <img
+                                src={itemResolvedUrl}
+                                alt={item.file_name}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full bg-slate-900 flex items-center justify-center text-slate-400">
+                                <FileText className="w-5 h-5" />
+                              </div>
+                            )}
+                            <span className="absolute bottom-0 right-0 text-[8px] font-mono bg-black/80 text-white px-1 rounded-tl">
+                              #{idx + 1}
+                            </span>
                           </div>
-                        )}
-                      </div>
-                      <div className="w-12 h-12 rounded-xl bg-slate-800 border border-slate-200 flex items-center justify-center text-cyan-400 flex-shrink-0">
-                        <Scale className="w-5 h-5" />
-                      </div>
-                      <div className="w-12 h-12 rounded-xl bg-slate-800 border border-slate-200 flex items-center justify-center text-emerald-400 flex-shrink-0">
-                        <MapPin className="w-5 h-5" />
-                      </div>
-                      <div className="w-12 h-12 rounded-xl bg-slate-950 border border-slate-200 flex items-center justify-center text-slate-400 text-[10px] font-mono flex-shrink-0">
-                        +1
-                      </div>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>

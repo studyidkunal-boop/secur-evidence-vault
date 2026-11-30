@@ -12,6 +12,10 @@ import {
   RefreshCw,
   Video,
   Image as ImageIcon,
+  Plus,
+  Trash2,
+  Hash,
+  Copy,
 } from 'lucide-react';
 
 export default function UploadEvidenceModal({ isOpen, onClose, onSuccess }) {
@@ -23,8 +27,7 @@ export default function UploadEvidenceModal({ isOpen, onClose, onSuccess }) {
   const [seizureAddress, setSeizureAddress] = useState('');
   const [witnessName, setWitnessName] = useState('');
   const [witnessContact, setWitnessContact] = useState('');
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [previewUrl, setPreviewUrl] = useState(null);
+  const [files, setFiles] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successInfo, setSuccessInfo] = useState(null);
@@ -37,6 +40,7 @@ export default function UploadEvidenceModal({ isOpen, onClose, onSuccess }) {
   const [locationError, setLocationError] = useState('');
 
   const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
 
   if (!isOpen) return null;
 
@@ -49,20 +53,71 @@ export default function UploadEvidenceModal({ isOpen, onClose, onSuccess }) {
     seizureAddress.trim() !== '' &&
     witnessName.trim() !== '' &&
     witnessContact.trim() !== '' &&
-    selectedFile !== null;
+    files.length > 0;
+
+  async function calculateFileSha256(file) {
+    try {
+      const buffer = await file.arrayBuffer();
+      const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+    } catch {
+      return '';
+    }
+  }
+
+  async function handleAppendFiles(newFiles) {
+    if (!newFiles || newFiles.length === 0) return;
+    const incoming = Array.from(newFiles);
+    const enriched = await Promise.all(
+      incoming.map(async (file) => {
+        const sha256 = await calculateFileSha256(file);
+        return {
+          id: `${file.name}-${file.size}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          file,
+          name: file.name,
+          size: file.size,
+          type: file.type,
+          sha256,
+          preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
+          isImage: file.type.startsWith('image/'),
+          isVideo: file.type.startsWith('video/'),
+        };
+      })
+    );
+    setFiles((prev) => [...prev, ...enriched]);
+    setErrorMessage('');
+  }
+
+  function handleRemoveFile(indexToRemove, e) {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    setFiles((prev) => {
+      const target = prev[indexToRemove];
+      if (target?.preview) {
+        URL.revokeObjectURL(target.preview);
+      }
+      return prev.filter((_, idx) => idx !== indexToRemove);
+    });
+  }
+
+  function clearAllFiles(e) {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    files.forEach((item) => {
+      if (item.preview) URL.revokeObjectURL(item.preview);
+    });
+    setFiles([]);
+  }
 
   function handleFileChange(e) {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setSelectedFile(file);
-      setErrorMessage('');
-
-      // Create preview for images
-      if (file.type.startsWith('image/')) {
-        setPreviewUrl(URL.createObjectURL(file));
-      } else {
-        setPreviewUrl(null);
-      }
+    if (e.target.files && e.target.files.length > 0) {
+      handleAppendFiles(e.target.files);
+      e.target.value = '';
     }
   }
 
@@ -105,7 +160,7 @@ export default function UploadEvidenceModal({ isOpen, onClose, onSuccess }) {
 
   async function handleSubmit(e) {
     e.preventDefault();
-    if (!selectedFile) {
+    if (files.length === 0) {
       setErrorMessage('Please capture or select forensic evidence (photo or video).');
       return;
     }
@@ -127,7 +182,13 @@ export default function UploadEvidenceModal({ isOpen, onClose, onSuccess }) {
       if (witnessContact.trim()) {
         formData.append('witness_contact', witnessContact.trim());
       }
-      formData.append('file', selectedFile);
+
+      files.forEach((item) => {
+        formData.append('files', item.file);
+      });
+      if (files.length > 0) {
+        formData.append('file', files[0].file);
+      }
 
       // Append GPS coordinates if captured
       if (latitude !== null && longitude !== null) {
@@ -142,9 +203,24 @@ export default function UploadEvidenceModal({ isOpen, onClose, onSuccess }) {
       });
 
       if (res.data.success) {
-        setSuccessInfo(res.data.evidence);
+        const all = res.data.allEvidence && res.data.allEvidence.length > 0
+          ? res.data.allEvidence
+          : [res.data.evidence];
+        const primary = res.data.evidence || all[0];
+        const count = res.data.count || all.length;
+
+        const info = {
+          primary,
+          all,
+          count,
+          case_number: primary?.case_number || caseNumber,
+          latitude: primary?.latitude,
+          longitude: primary?.longitude,
+        };
+
+        setSuccessInfo(info);
         if (onSuccess) {
-          onSuccess(res.data.evidence);
+          onSuccess(primary, all);
         }
       } else {
         throw new Error(res.data.error || 'Upload failed');
@@ -166,8 +242,10 @@ export default function UploadEvidenceModal({ isOpen, onClose, onSuccess }) {
     setSeizureAddress('');
     setWitnessName('');
     setWitnessContact('');
-    setSelectedFile(null);
-    setPreviewUrl(null);
+    files.forEach((item) => {
+      if (item.preview) URL.revokeObjectURL(item.preview);
+    });
+    setFiles([]);
     setLatitude(null);
     setLongitude(null);
     setAccuracy(null);
@@ -217,9 +295,11 @@ export default function UploadEvidenceModal({ isOpen, onClose, onSuccess }) {
             <div className="p-3 bg-emerald-100 text-emerald-600 rounded-full w-fit mx-auto">
               <CheckCircle2 className="w-8 h-8" />
             </div>
-            <h3 className="text-base font-bold text-slate-900">Evidence Sealed & Anchored Successfully</h3>
+            <h3 className="text-base font-bold text-slate-900">
+              {successInfo.count > 1 ? `${successInfo.count} Exhibits Sealed & Anchored` : 'Evidence Sealed & Anchored Successfully'}
+            </h3>
             <p className="text-xs text-slate-600">
-              Evidence exhibit for case <strong className="text-slate-900">{successInfo.case_number}</strong> has been cryptographically sealed with Section 65B custody protocol.
+              Evidence exhibit(s) for case <strong className="text-slate-900">{successInfo.case_number}</strong> cryptographically sealed with Section 65B custody protocol.
             </p>
 
             {/* Geotag Confirmation */}
@@ -230,9 +310,16 @@ export default function UploadEvidenceModal({ isOpen, onClose, onSuccess }) {
               </div>
             )}
 
-            <div className="p-3.5 rounded-xl bg-white border border-emerald-200 font-mono text-[11px] text-slate-800 text-left break-all select-all shadow-inner">
-              <span className="text-slate-400 block text-[9px] font-bold">SEALED SHA-256 ENTRY HASH:</span>
-              <span className="text-emerald-700 font-semibold">{successInfo.sha256_hash}</span>
+            <div className="space-y-2 text-left max-h-48 overflow-y-auto">
+              {successInfo.all.map((ex, idx) => (
+                <div key={ex.id || idx} className="p-3 rounded-xl bg-white border border-emerald-200 font-mono text-[11px] text-slate-800 break-all select-all shadow-inner">
+                  <div className="flex items-center justify-between text-slate-500 text-[10px] font-bold mb-1">
+                    <span>EXHIBIT #{idx + 1}: {ex.file_name}</span>
+                    <span className="text-emerald-700 font-mono">SEALED</span>
+                  </div>
+                  <span className="text-emerald-700 font-semibold">{ex.sha256_hash}</span>
+                </div>
+              ))}
             </div>
 
             <button
@@ -441,72 +528,156 @@ export default function UploadEvidenceModal({ isOpen, onClose, onSuccess }) {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {/* Field Evidence Capture (Mobile Camera) */}
+                {/* Field Evidence Capture */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Field Evidence Capture (Mobile Camera) <span className="text-red-500 font-bold">*</span>
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Field Evidence Capture (Photos / Videos) <span className="text-red-500 font-bold">*</span>
+                    </label>
+                    {files.length > 0 && (
+                      <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded-md bg-blue-100 text-blue-800">
+                        {files.length} staged
+                      </span>
+                    )}
+                  </div>
 
+                  {/* Hidden inputs for Camera and File Picker */}
                   <input
                     type="file"
-                    accept="image/*,video/*"
+                    accept="image/*"
                     capture="environment"
+                    ref={cameraInputRef}
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                  <input
+                    type="file"
+                    accept="image/*,video/*,.pdf,.doc,.docx"
+                    multiple
                     ref={fileInputRef}
                     onChange={handleFileChange}
                     className="hidden"
                   />
 
-                  <div
-                    onClick={() => fileInputRef.current?.click()}
-                    className={`p-3.5 border-2 border-dashed rounded-2xl text-center cursor-pointer transition min-h-[105px] flex items-center justify-center ${
-                      selectedFile
-                        ? 'border-blue-500 bg-blue-50/40'
-                        : 'border-slate-300 bg-white hover:bg-slate-50 hover:border-blue-400'
-                    }`}
-                  >
-                    {selectedFile ? (
-                      <div className="flex items-center space-x-3 text-left w-full">
-                        {previewUrl ? (
-                          <img
-                            src={previewUrl}
-                            alt="Captured Preview"
-                            className="w-12 h-12 rounded-xl object-cover border border-slate-200 flex-shrink-0"
-                          />
-                        ) : (
-                          <div className="w-11 h-11 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center flex-shrink-0">
-                            {selectedFile.type.startsWith('video/') ? (
-                              <Video className="w-5 h-5" />
-                            ) : (
-                              <Camera className="w-5 h-5" />
-                            )}
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold text-slate-900 truncate">
-                            {selectedFile.name}
-                          </div>
-                          <div className="text-[10px] text-slate-500 font-mono mt-0.5">
-                            {(selectedFile.size / 1024).toFixed(1)} KB • {selectedFile.type || 'Field Media'}
-                          </div>
-                          <span className="text-[10px] text-blue-600 font-semibold underline mt-0.5 inline-block">
-                            Tap to Retake Photo/Video
-                          </span>
+                  {files.length === 0 ? (
+                    <div className="p-3.5 border-2 border-dashed border-slate-300 rounded-2xl text-center transition min-h-[105px] flex flex-col items-center justify-center bg-white hover:bg-slate-50 hover:border-blue-400">
+                      <div className="flex items-center justify-center space-x-2 mb-2">
+                        <button
+                          type="button"
+                          onClick={() => cameraInputRef.current?.click()}
+                          className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center space-x-1.5 shadow-xs cursor-pointer transition"
+                        >
+                          <Camera className="w-3.5 h-3.5 text-blue-400" />
+                          <span>Capture Photo</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-semibold flex items-center space-x-1.5 cursor-pointer transition"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Select Files</span>
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-slate-400">
+                        Capture multiple photos or select forensic files sequentially
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="p-2.5 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2">
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-[11px] font-bold text-slate-700">
+                          {files.length} Exhibits Selected
+                        </span>
+                        <div className="flex items-center space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => cameraInputRef.current?.click()}
+                            className="text-[10px] font-semibold text-slate-800 hover:text-black flex items-center space-x-0.5 cursor-pointer"
+                          >
+                            <Camera className="w-3 h-3 text-blue-600" />
+                            <span>Capture Another Photo</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="text-[10px] font-semibold text-blue-600 hover:text-blue-800 flex items-center space-x-0.5 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Add More Files</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={clearAllFiles}
+                            className="text-[10px] text-rose-500 hover:text-rose-700 cursor-pointer"
+                          >
+                            Clear
+                          </button>
                         </div>
                       </div>
-                    ) : (
-                      <div className="py-1">
-                        <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center mx-auto mb-1.5 shadow-xs">
-                          <Camera className="w-4 h-4" />
-                        </div>
-                        <p className="text-xs font-bold text-slate-900">
-                          Launch Field Camera
-                        </p>
-                        <p className="text-[10px] text-slate-400 mt-0.5">
-                          Rear Camera Capture Active (Photo / Video)
-                        </p>
+
+                      <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto p-0.5">
+                        {files.map((item, idx) => (
+                          <div
+                            key={item.id}
+                            className="relative rounded-xl border border-slate-200 bg-white shadow-2xs overflow-hidden flex flex-col justify-between"
+                          >
+                            <div className="relative h-20 bg-slate-100 flex items-center justify-center overflow-hidden">
+                              {item.isImage && item.preview ? (
+                                <img
+                                  src={item.preview}
+                                  alt={item.name}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <div className="text-slate-500 flex flex-col items-center">
+                                  {item.isVideo ? <Video className="w-5 h-5 text-blue-600" /> : <FileText className="w-5 h-5 text-slate-500" />}
+                                </div>
+                              )}
+                              <span className="absolute top-1 left-1 text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-black/70 text-white">
+                                #{idx + 1}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => handleRemoveFile(idx, e)}
+                                className="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center cursor-pointer shadow-xs hover:bg-rose-700 transition"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <div className="p-1.5 space-y-0.5 bg-white border-t border-slate-100">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10px] truncate font-medium text-slate-800 max-w-[90px]" title={item.name}>
+                                  {item.name}
+                                </span>
+                                <span className="text-[9px] font-mono text-slate-400">
+                                  {(item.size / 1024).toFixed(0)}KB
+                                </span>
+                              </div>
+                              <div className="bg-slate-50 rounded p-1 flex items-center justify-between border border-slate-100">
+                                <span className="text-[8px] font-mono text-blue-700 truncate block max-w-[90px]">
+                                  {item.sha256 ? `${item.sha256.slice(0, 10)}...` : 'Calculating...'}
+                                </span>
+                                {item.sha256 && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      navigator.clipboard.writeText(item.sha256);
+                                    }}
+                                    className="text-slate-400 hover:text-slate-700 p-0.5"
+                                    title="Copy SHA-256"
+                                  >
+                                    <Copy className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* LIVE GPS GEOLOCATION MODULE */}
