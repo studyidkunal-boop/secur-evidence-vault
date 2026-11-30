@@ -15,25 +15,59 @@ app.use(
   helmet({
     contentSecurityPolicy: env.NODE_ENV === 'production' ? undefined : false,
     crossOriginEmbedderPolicy: false,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
   })
 );
 
-// 2. Strict Cross-Origin Resource Sharing (CORS)
-const allowedOrigins = [env.CLIENT_ORIGIN];
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow requests with no origin (like mobile apps, curl, server-to-server) in development
-      if (!origin || allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-      return callback(new Error(`CORS blocked for origin: ${origin}`));
-    },
-    credentials: true, // Allow cookies across origins
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
-  })
-);
+// 2. Dynamic Cross-Origin Resource Sharing (CORS)
+const isOriginAllowed = (origin) => {
+  // Allow requests with no origin (like mobile apps, curl, server-to-server, Postman)
+  if (!origin) return true;
+
+  const cleanOrigin = origin.trim().replace(/\/+$/, '');
+
+  const explicitOrigins = [
+    process.env.CLIENT_ORIGIN,
+    env.CLIENT_ORIGIN,
+    'https://secur-evidence-vault.vercel.app',
+    'http://localhost:5173',
+    'http://localhost:3000',
+  ]
+    .filter(Boolean)
+    .map((o) => o.trim().replace(/\/+$/, ''));
+
+  if (explicitOrigins.includes(cleanOrigin)) {
+    return true;
+  }
+
+  // Allow any *.vercel.app domain (e.g. preview deployments or production)
+  const vercelSubdomainRegex = /^https:\/\/([a-zA-Z0-9-]+\.)*vercel\.app$/;
+  if (vercelSubdomainRegex.test(cleanOrigin)) {
+    return true;
+  }
+
+  return false;
+};
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (isOriginAllowed(origin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
+  exposedHeaders: ['Content-Disposition'],
+  optionsSuccessStatus: 200, // Ensure OPTIONS preflight returns 200
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
+
+// Expose helper on app instance for Socket.io and tests
+app.isOriginAllowed = isOriginAllowed;
 
 // 3. Global Rate Limiter
 const globalLimiter = rateLimit({

@@ -1,12 +1,27 @@
 const { Pool } = require('pg');
 const env = require('../config/env');
 
+const connectionString = env.DATABASE_URL || process.env.DATABASE_URL;
+
 const poolConfig = {
-  connectionString: env.DATABASE_URL,
+  connectionString,
 };
 
-// Enable SSL when explicitly configured or when connecting to remote cloud databases (Render / Supabase)
-if (env.DB_SSL || env.NODE_ENV === 'production' || env.DATABASE_URL.includes('supabase.co') || env.DATABASE_URL.includes('render.com')) {
+// Enable SSL with rejectUnauthorized: false whenever DB_SSL is 'true', NODE_ENV is 'production',
+// or when connecting to remote cloud databases (Supabase / Render / Neon)
+const isSSL =
+  process.env.DB_SSL === 'true' ||
+  process.env.DB_SSL === '1' ||
+  env.DB_SSL === true ||
+  process.env.NODE_ENV === 'production' ||
+  env.NODE_ENV === 'production' ||
+  (typeof connectionString === 'string' &&
+    (connectionString.includes('supabase.co') ||
+      connectionString.includes('render.com') ||
+      connectionString.includes('neon.tech') ||
+      connectionString.includes('pooler.supabase.com')));
+
+if (isSSL) {
   poolConfig.ssl = {
     rejectUnauthorized: false,
   };

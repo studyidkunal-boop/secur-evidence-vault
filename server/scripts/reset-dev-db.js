@@ -19,9 +19,14 @@ if (process.env.NODE_ENV === 'production') {
   process.exit(1);
 }
 
+const isSSL =
+  process.env.DB_SSL === 'true' ||
+  process.env.DB_SSL === '1' ||
+  process.env.NODE_ENV === 'production';
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : false,
+  ssl: isSSL ? { rejectUnauthorized: false } : false,
 });
 
 async function resetDevDatabase() {

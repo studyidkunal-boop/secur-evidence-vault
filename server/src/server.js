@@ -7,10 +7,15 @@ const { pool } = require('./db');
 // 1. Create HTTP server wrapping Express app
 const server = http.createServer(app);
 
-// 2. Initialize Socket.io with strict CORS
+// 2. Initialize Socket.io with dynamic CORS matching Express app
 const io = new Server(server, {
   cors: {
-    origin: env.CLIENT_ORIGIN || 'http://localhost:5173',
+    origin: (origin, callback) => {
+      if (!origin || (app.isOriginAllowed && app.isOriginAllowed(origin))) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
     methods: ['GET', 'POST'],
     credentials: true,
   },
