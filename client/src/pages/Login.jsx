@@ -13,6 +13,8 @@ import {
   KeyRound,
   Sparkles,
   ArrowRight,
+  Check,
+  CheckCircle2,
 } from 'lucide-react';
 
 export default function Login() {
@@ -27,8 +29,13 @@ export default function Login() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const from = location.state?.from?.pathname || null;
-  const signupSuccessMessage = location.state?.signupSuccess || null;
+  const from = location?.state?.from?.pathname || null;
+  const signupSuccessMessage =
+    typeof location?.state?.signupSuccess === 'string'
+      ? location.state.signupSuccess
+      : typeof location?.state?.signupSuccessMessage === 'string'
+      ? location.state.signupSuccessMessage
+      : null;
 
   const handleQuickRoleSelect = (role, defaultEmail = '', defaultPassword = '') => {
     if (defaultEmail) setEmail(defaultEmail);
@@ -102,8 +109,8 @@ export default function Login() {
         {/* Success Alert from Signup Redirect */}
         {signupSuccessMessage && (
           <div className="mb-4 p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-semibold flex items-center space-x-2 relative z-10 animate-in fade-in">
-            <Check className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-            <span>{signupSuccessMessage}</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+            <span className="leading-relaxed">{signupSuccessMessage}</span>
           </div>
         )}
 
@@ -130,10 +137,7 @@ export default function Login() {
                 type="email"
                 required
                 value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  setSelectedRoleTag(null);
-                }}
+                onChange={(e) => setEmail(e.target.value)}
                 placeholder="officer@police.gov.in"
                 className="block w-full pl-10 pr-3.5 py-3 bg-white border border-slate-200 rounded-xl text-slate-900 text-sm placeholder-slate-400 hover:border-slate-400 focus:outline-none focus:border-blue-600 focus:ring-4 focus:ring-blue-100 transition-all duration-200 shadow-xs"
               />
@@ -165,10 +169,7 @@ export default function Login() {
                 type={showPassword ? 'text' : 'password'}
                 required
                 value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  setSelectedRoleTag(null);
-                }}
+                onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••••••"
                 className="block w-full pl-10 pr-10 py-3 bg-white border border-slate-200 rounded-xl text-slate-900 text-sm placeholder-slate-400 hover:border-slate-400 focus:outline-none focus:border-blue-600 focus:ring-4 focus:ring-blue-100 transition-all duration-200 shadow-xs font-mono"
               />

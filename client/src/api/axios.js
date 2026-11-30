@@ -63,8 +63,13 @@ api.interceptors.response.use(
       localStorage.removeItem('evidence_vault_token');
       localStorage.removeItem('evidence_vault_user');
       
-      // Only redirect if not already on the login page
-      if (window.location.pathname !== '/login') {
+      // Only redirect if on a protected route (avoid disrupting login/signup pages)
+      const isPublicPath =
+        window.location.pathname === '/login' ||
+        window.location.pathname === '/signup' ||
+        window.location.pathname === '/unauthorized';
+
+      if (!isPublicPath) {
         window.location.href = '/login';
       }
     }
