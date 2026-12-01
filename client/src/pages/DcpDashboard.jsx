@@ -46,6 +46,8 @@ export default function DcpDashboard() {
 
   // Review Modal State
   const [reviewModalItem, setReviewModalItem] = useState(null);
+  const [modalAttachmentIdx, setModalAttachmentIdx] = useState(0);
+  const [modalMediaError, setModalMediaError] = useState(false);
   const [reviewRemarks, setReviewRemarks] = useState('');
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const [reviewError, setReviewError] = useState('');
@@ -120,14 +122,52 @@ export default function DcpDashboard() {
 
   function openReviewModal(item) {
     setReviewModalItem(item);
+    setModalAttachmentIdx(0);
+    setModalMediaError(false);
     setReviewRemarks(item.review_remarks || '');
     setReviewError('');
   }
 
   function closeReviewModal() {
     setReviewModalItem(null);
+    setModalAttachmentIdx(0);
+    setModalMediaError(false);
     setReviewRemarks('');
     setReviewError('');
+  }
+
+  function getModalAttachments(item) {
+    if (!item) return [];
+    let list = [];
+    if (Array.isArray(item.attachments)) {
+      list = item.attachments;
+    } else if (typeof item.attachments === 'string') {
+      try {
+        const parsed = JSON.parse(item.attachments);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch (_) {}
+    }
+    if (list.length > 0) return list;
+    return [
+      {
+        index: 0,
+        id: item.id,
+        file_name: item.file_name,
+        mime_type: item.mime_type,
+        file_size: item.file_size,
+        sha256_hash: item.sha256_hash,
+        title: item.title,
+      },
+    ];
+  }
+
+  function detectMediaKind(mime, fileName) {
+    const m = (mime || '').toLowerCase();
+    const f = (fileName || '').toLowerCase();
+    if (m.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|bmp)$/.test(f)) return 'image';
+    if (m.startsWith('video/') || /\.(mp4|webm|mov|avi|mkv)$/.test(f)) return 'video';
+    if (m === 'application/pdf' || f.endsWith('.pdf')) return 'pdf';
+    return 'other';
   }
 
   async function handleSubmitReview(decisionStatus) {
@@ -553,25 +593,56 @@ export default function DcpDashboard() {
       </main>
 
       {/* REVIEW MODAL (File preview, full hash, uploader details, Approve/Reject, remarks on reject) */}
-      {reviewModalItem && (
+      {reviewModalItem && (() => {
+        const modalAttachments = getModalAttachments(reviewModalItem);
+        const activeAtt = modalAttachments[modalAttachmentIdx] || modalAttachments[0] || reviewModalItem;
+        const activeIdx = activeAtt?.index !== undefined ? activeAtt.index : modalAttachmentIdx;
+        const activeMimeKind = detectMediaKind(activeAtt?.mime_type, activeAtt?.file_name);
+        const tokenQuery = token ? `token=${encodeURIComponent(token)}` : '';
+        const idxQuery = activeIdx > 0 ? `attachmentIndex=${activeIdx}` : '';
+        const queryString = [idxQuery, tokenQuery].filter(Boolean).join('&');
+        const activeStreamUrl = resolveMediaUrl(
+          `/api/evidence/${reviewModalItem.id}/stream${queryString ? `?${queryString}` : ''}`
+        );
+
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in">
           <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div>
-                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                  {LEGAL_SHORT_LABEL} Supervisory Review
-                </span>
+                <div className="flex items-center space-x-2">
+                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                    {LEGAL_SHORT_LABEL} Supervisory Review
+                  </span>
+                  {modalAttachments.length > 1 && (
+                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                      Exhibit {modalAttachmentIdx + 1} of {modalAttachments.length}
+                    </span>
+                  )}
+                </div>
                 <h2 className="text-lg font-black text-slate-900 mt-1">
                   Case #{reviewModalItem.case_number}: {reviewModalItem.title}
                 </h2>
               </div>
-              <button
-                type="button"
-                onClick={closeReviewModal}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 transition"
-              >
-                ✕
-              </button>
+              <div className="flex items-center space-x-2">
+                <a
+                  href={activeStreamUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold transition"
+                  title="Open File / Download in new tab"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open File</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={closeReviewModal}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 transition cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
             </div>
 
             {/* Error banner in modal */}
@@ -583,32 +654,121 @@ export default function DcpDashboard() {
             )}
 
             {/* File Preview Container */}
-            <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-950 flex items-center justify-center min-h-[180px] max-h-[260px]">
-              {reviewModalItem.mime_type?.startsWith('image/') ? (
+            <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-950 flex items-center justify-center min-h-[200px] max-h-[300px] relative">
+              {modalMediaError ? (
+                <div className="p-6 text-center text-slate-300 space-y-2">
+                  <FileText className="w-10 h-10 mx-auto text-slate-500" />
+                  <p className="text-xs font-semibold">Unable to render preview inline</p>
+                  <p className="text-[11px] font-mono text-slate-400">{activeAtt?.file_name}</p>
+                  <a
+                    href={activeStreamUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open File Directly</span>
+                  </a>
+                </div>
+              ) : activeMimeKind === 'image' ? (
                 <img
-                  src={`/api/evidence/${reviewModalItem.id}/stream?token=${encodeURIComponent(token)}`}
-                  alt={reviewModalItem.title}
-                  className="max-h-[250px] w-auto object-contain"
+                  key={activeStreamUrl}
+                  src={activeStreamUrl}
+                  alt={activeAtt?.file_name || reviewModalItem.title}
+                  onError={() => setModalMediaError(true)}
+                  className="max-h-[290px] w-auto object-contain"
                 />
-              ) : reviewModalItem.mime_type?.startsWith('video/') ? (
+              ) : activeMimeKind === 'video' ? (
                 <video
-                  src={`/api/evidence/${reviewModalItem.id}/stream?token=${encodeURIComponent(token)}`}
+                  key={activeStreamUrl}
+                  src={activeStreamUrl}
                   controls
-                  className="max-h-[250px] w-full"
+                  playsInline
+                  preload="metadata"
+                  onError={() => setModalMediaError(true)}
+                  className="max-h-[290px] w-full bg-black"
+                />
+              ) : activeMimeKind === 'pdf' ? (
+                <iframe
+                  key={activeStreamUrl}
+                  src={activeStreamUrl}
+                  title={activeAtt?.file_name || reviewModalItem.title}
+                  className="w-full h-[280px] bg-white border-0"
                 />
               ) : (
-                <div className="p-8 text-center text-slate-400">
-                  <FileText className="w-12 h-12 mx-auto mb-2 text-slate-500" />
-                  <p className="text-xs font-mono">{reviewModalItem.file_name}</p>
+                <div className="p-8 text-center text-slate-400 space-y-2">
+                  <FileText className="w-12 h-12 mx-auto text-slate-500" />
+                  <p className="text-xs font-mono text-slate-200">{activeAtt?.file_name}</p>
+                  <a
+                    href={activeStreamUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open / Download Exhibit</span>
+                  </a>
                 </div>
               )}
             </div>
 
+            {/* Multi-Exhibit Switcher Strip when complaint has multiple files */}
+            {modalAttachments.length > 1 && (
+              <div className="flex items-center space-x-2 overflow-x-auto pb-1">
+                {modalAttachments.map((att, idx) => {
+                  const isSelected = modalAttachmentIdx === idx;
+                  const attIdx = att.index !== undefined ? att.index : idx;
+                  const attQ = [attIdx > 0 ? `attachmentIndex=${attIdx}` : '', tokenQuery]
+                    .filter(Boolean)
+                    .join('&');
+                  const thumbUrl = resolveMediaUrl(
+                    `/api/evidence/${reviewModalItem.id}/stream${attQ ? `?${attQ}` : ''}`
+                  );
+                  const kind = detectMediaKind(att.mime_type, att.file_name);
+
+                  return (
+                    <button
+                      key={att.id || att.sha256_hash || idx}
+                      type="button"
+                      onClick={() => {
+                        setModalAttachmentIdx(idx);
+                        setModalMediaError(false);
+                      }}
+                      className={`relative w-14 h-14 rounded-xl overflow-hidden border flex-shrink-0 transition cursor-pointer bg-slate-900 flex items-center justify-center ${
+                        isSelected
+                          ? 'ring-2 ring-amber-500 border-transparent shadow-sm'
+                          : 'border-slate-200 hover:border-slate-400 opacity-80 hover:opacity-100'
+                      }`}
+                      title={att.file_name}
+                    >
+                      {kind === 'image' ? (
+                        <img src={thumbUrl} alt={att.file_name} className="w-full h-full object-cover" />
+                      ) : kind === 'video' ? (
+                        <Video className="w-5 h-5 text-cyan-400" />
+                      ) : (
+                        <FileText className="w-5 h-5 text-slate-400" />
+                      )}
+                      <span className="absolute bottom-0 right-0 text-[9px] font-mono font-bold bg-black/80 text-white px-1 rounded-tl">
+                        #{idx + 1}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Full Cryptographic Hash Banner */}
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs font-mono">
-              <div className="text-[10px] text-slate-400 uppercase font-bold">Sealed SHA-256 Hash</div>
+              <div className="flex items-center justify-between">
+                <div className="text-[10px] text-slate-400 uppercase font-bold">
+                  Sealed SHA-256 Hash {modalAttachments.length > 1 ? `(Exhibit #${modalAttachmentIdx + 1})` : ''}
+                </div>
+                <div className="text-[10px] text-slate-500 truncate max-w-[220px]">
+                  {activeAtt?.file_name}
+                </div>
+              </div>
               <div className="text-slate-800 break-all select-all font-semibold mt-0.5">
-                {reviewModalItem.sha256_hash}
+                {activeAtt?.sha256_hash || reviewModalItem.sha256_hash}
               </div>
             </div>
 
@@ -705,7 +865,8 @@ export default function DcpDashboard() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Visual Timeline Modal */}
       <AuditTimelineModal

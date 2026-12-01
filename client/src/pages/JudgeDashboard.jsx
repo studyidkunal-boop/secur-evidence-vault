@@ -51,6 +51,42 @@ export default function JudgeDashboard() {
 
   // View-Only Watermarked Viewer Modal State
   const [viewingExhibit, setViewingExhibit] = useState(null);
+  const [judgeModalAttachmentIdx, setJudgeModalAttachmentIdx] = useState(0);
+  const [judgeModalMediaError, setJudgeModalMediaError] = useState(false);
+
+  function getExhibitAttachments(item) {
+    if (!item) return [];
+    let list = [];
+    if (Array.isArray(item.attachments)) {
+      list = item.attachments;
+    } else if (typeof item.attachments === 'string') {
+      try {
+        const parsed = JSON.parse(item.attachments);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch (_) {}
+    }
+    if (list.length > 0) return list;
+    return [
+      {
+        index: 0,
+        id: item.id,
+        file_name: item.file_name,
+        mime_type: item.mime_type,
+        file_size: item.file_size,
+        sha256_hash: item.sha256_hash,
+        title: item.title,
+      },
+    ];
+  }
+
+  function detectMediaKind(mime, fileName) {
+    const m = (mime || '').toLowerCase();
+    const f = (fileName || '').toLowerCase();
+    if (m.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|bmp)$/.test(f)) return 'image';
+    if (m.startsWith('video/') || /\.(mp4|webm|mov|avi|mkv)$/.test(f)) return 'video';
+    if (m === 'application/pdf' || f.endsWith('.pdf')) return 'pdf';
+    return 'other';
+  }
 
   // Verify External Copy State
   const [selectedExternalExhibitId, setSelectedExternalExhibitId] = useState('');
@@ -568,7 +604,11 @@ export default function JudgeDashboard() {
                         return (
                           <tr
                             key={item.id}
-                            onClick={() => setViewingExhibit(item)}
+                            onClick={() => {
+                              setViewingExhibit(item);
+                              setJudgeModalAttachmentIdx(0);
+                              setJudgeModalMediaError(false);
+                            }}
                             className="hover:bg-slate-50/70 transition cursor-pointer group"
                           >
                             {/* Case No */}
@@ -678,7 +718,19 @@ export default function JudgeDashboard() {
       </main>
 
       {/* VIEW-ONLY WATERMARKED VIEWER MODAL (No download, no edit, right-click & print disabled) */}
-      {viewingExhibit && (
+      {viewingExhibit && (() => {
+        const exhibitAttachments = getExhibitAttachments(viewingExhibit);
+        const activeAtt = exhibitAttachments[judgeModalAttachmentIdx] || exhibitAttachments[0] || viewingExhibit;
+        const activeIdx = activeAtt?.index !== undefined ? activeAtt.index : judgeModalAttachmentIdx;
+        const activeMimeKind = detectMediaKind(activeAtt?.mime_type, activeAtt?.file_name);
+        const tokenQuery = token ? `token=${encodeURIComponent(token)}` : '';
+        const idxQuery = activeIdx > 0 ? `attachmentIndex=${activeIdx}` : '';
+        const queryString = [idxQuery, tokenQuery].filter(Boolean).join('&');
+        const activeStreamUrl = resolveMediaUrl(
+          `/api/evidence/${viewingExhibit.id}/stream${queryString ? `?${queryString}` : ''}`
+        );
+
+        return (
         <div
           onContextMenu={(e) => e.preventDefault()}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in select-none print:hidden"
@@ -691,9 +743,16 @@ export default function JudgeDashboard() {
                   <Lock className="w-5 h-5" />
                 </div>
                 <div>
-                  <span className="text-[10px] font-mono text-emerald-400 font-bold uppercase">
-                    Judicial View-Only Examination Chamber
-                  </span>
+                  <div className="flex items-center space-x-2">
+                    <span className="text-[10px] font-mono text-emerald-400 font-bold uppercase">
+                      Judicial View-Only Examination Chamber
+                    </span>
+                    {exhibitAttachments.length > 1 && (
+                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800">
+                        Exhibit {judgeModalAttachmentIdx + 1} of {exhibitAttachments.length}
+                      </span>
+                    )}
+                  </div>
                   <h2 className="text-base font-bold text-slate-100">
                     Case #{viewingExhibit.case_number}: {viewingExhibit.title}
                   </h2>
@@ -703,7 +762,7 @@ export default function JudgeDashboard() {
               <button
                 type="button"
                 onClick={() => setViewingExhibit(null)}
-                className="text-slate-400 hover:text-white p-2 rounded-xl hover:bg-slate-800 transition"
+                className="text-slate-400 hover:text-white p-2 rounded-xl hover:bg-slate-800 transition cursor-pointer"
               >
                 ✕
               </button>
@@ -731,47 +790,114 @@ export default function JudgeDashboard() {
                   CONFIDENTIAL • {user?.name} ({user?.badge_id}) • CASE #{viewingExhibit.case_number}
                 </div>
                 <div className="flex justify-between font-mono text-[10px] text-white">
-                  <span>SHA-256: {viewingExhibit.sha256_hash?.slice(0, 16)}...</span>
+                  <span>SHA-256: {(activeAtt?.sha256_hash || viewingExhibit.sha256_hash)?.slice(0, 16)}...</span>
                   <span>{LEGAL_SHORT_LABEL}</span>
                 </div>
               </div>
 
-              {viewingExhibit.mime_type?.startsWith('image/') ? (
+              {judgeModalMediaError ? (
+                <div className="p-10 text-center text-slate-400 space-y-2 z-10">
+                  <FileText className="w-12 h-12 mx-auto text-slate-500" />
+                  <p className="text-xs font-semibold text-slate-300">Unable to load stream preview</p>
+                  <p className="font-mono text-[11px] text-slate-500">{activeAtt?.file_name}</p>
+                </div>
+              ) : activeMimeKind === 'image' ? (
                 <img
-                  src={`/api/evidence/${viewingExhibit.id}/stream?token=${encodeURIComponent(token)}`}
-                  alt={viewingExhibit.title}
+                  key={activeStreamUrl}
+                  src={activeStreamUrl}
+                  alt={activeAtt?.file_name || viewingExhibit.title}
+                  onError={() => setJudgeModalMediaError(true)}
                   className="max-h-[450px] w-auto object-contain pointer-events-none"
                 />
-              ) : viewingExhibit.mime_type?.startsWith('video/') ? (
+              ) : activeMimeKind === 'video' ? (
                 <video
-                  src={`/api/evidence/${viewingExhibit.id}/stream?token=${encodeURIComponent(token)}`}
+                  key={activeStreamUrl}
+                  src={activeStreamUrl}
                   controls
+                  playsInline
+                  preload="metadata"
                   controlsList="nodownload"
+                  onError={() => setJudgeModalMediaError(true)}
                   className="max-h-[450px] w-full"
+                />
+              ) : activeMimeKind === 'pdf' ? (
+                <iframe
+                  key={activeStreamUrl}
+                  src={`${activeStreamUrl}#toolbar=0`}
+                  title={activeAtt?.file_name || viewingExhibit.title}
+                  className="w-full h-[440px] bg-white border-0"
                 />
               ) : (
                 <div className="p-12 text-center text-slate-400">
                   <FileText className="w-16 h-16 mx-auto mb-3 text-slate-500" />
-                  <p className="font-mono text-xs text-slate-300">{viewingExhibit.file_name}</p>
+                  <p className="font-mono text-xs text-slate-300">{activeAtt?.file_name}</p>
                   <p className="text-[11px] text-slate-500 mt-1">Read-only document examination stream active.</p>
                 </div>
               )}
             </div>
 
+            {/* Multi-Exhibit Switcher Strip when case has multiple attachments */}
+            {exhibitAttachments.length > 1 && (
+              <div className="flex items-center space-x-2 overflow-x-auto pb-1">
+                {exhibitAttachments.map((att, idx) => {
+                  const isSelected = judgeModalAttachmentIdx === idx;
+                  const attIdx = att.index !== undefined ? att.index : idx;
+                  const attQ = [attIdx > 0 ? `attachmentIndex=${attIdx}` : '', tokenQuery]
+                    .filter(Boolean)
+                    .join('&');
+                  const thumbUrl = resolveMediaUrl(
+                    `/api/evidence/${viewingExhibit.id}/stream${attQ ? `?${attQ}` : ''}`
+                  );
+                  const kind = detectMediaKind(att.mime_type, att.file_name);
+
+                  return (
+                    <button
+                      key={att.id || att.sha256_hash || idx}
+                      type="button"
+                      onClick={() => {
+                        setJudgeModalAttachmentIdx(idx);
+                        setJudgeModalMediaError(false);
+                      }}
+                      className={`relative w-14 h-14 rounded-xl overflow-hidden border flex-shrink-0 transition cursor-pointer bg-slate-950 flex items-center justify-center ${
+                        isSelected
+                          ? 'ring-2 ring-emerald-500 border-transparent shadow-md'
+                          : 'border-slate-700 hover:border-slate-500 opacity-75 hover:opacity-100'
+                      }`}
+                      title={att.file_name}
+                    >
+                      {kind === 'image' ? (
+                        <img src={thumbUrl} alt={att.file_name} className="w-full h-full object-cover" />
+                      ) : kind === 'video' ? (
+                        <Video className="w-5 h-5 text-cyan-400" />
+                      ) : (
+                        <FileText className="w-5 h-5 text-slate-400" />
+                      )}
+                      <span className="absolute bottom-0 right-0 text-[9px] font-mono font-bold bg-black/80 text-white px-1 rounded-tl">
+                        #{idx + 1}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Footer with hash and close action */}
             <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-xs text-slate-400 font-mono">
-              <span className="truncate max-w-md">SHA-256: {viewingExhibit.sha256_hash}</span>
+              <span className="truncate max-w-md">
+                SHA-256: {activeAtt?.sha256_hash || viewingExhibit.sha256_hash}
+              </span>
               <button
                 type="button"
                 onClick={() => setViewingExhibit(null)}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold transition"
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold transition cursor-pointer"
               >
                 Close Viewer
               </button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

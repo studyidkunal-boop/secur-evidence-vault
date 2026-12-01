@@ -190,11 +190,24 @@ export default function Signup() {
         {/* Title */}
         <div className="flex items-center justify-between mb-4 relative z-10">
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
-            Officer Registration
+            Officer Sign Up
           </h1>
           <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/80 font-mono">
             {LEGAL_SHORT_LABEL}
           </span>
+        </div>
+
+        {/* Direct Sign In / Sign Up Switcher */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl mb-5 relative z-10 border border-slate-200/70">
+          <Link
+            to="/login"
+            className="py-2 text-center rounded-lg text-slate-600 hover:text-slate-900 font-semibold text-xs transition"
+          >
+            Sign In
+          </Link>
+          <div className="py-2 text-center rounded-lg bg-white text-slate-900 font-bold text-xs shadow-xs">
+            Sign Up
+          </div>
         </div>
 
         {/* Error Alert Box */}

@@ -1249,12 +1249,20 @@ async function streamEvidence(req, res) {
     let targetMimeType = evidence.mime_type;
     let targetSha256 = evidence.sha256_hash;
 
+    let parsedAttachments = [];
+    if (Array.isArray(evidence.attachments)) {
+      parsedAttachments = evidence.attachments;
+    } else if (typeof evidence.attachments === 'string') {
+      try {
+        const parsed = JSON.parse(evidence.attachments);
+        if (Array.isArray(parsed)) parsedAttachments = parsed;
+      } catch (_) {}
+    }
+
     if (req.query.attachmentIndex !== undefined) {
       const idx = parseInt(req.query.attachmentIndex, 10);
-      let attList = [];
-      if (Array.isArray(evidence.attachments) && evidence.attachments.length > 0) {
-        attList = evidence.attachments;
-      } else {
+      let attList = parsedAttachments;
+      if (attList.length === 0) {
         const caseRes = await query(
           'SELECT id, file_name, mime_type, storage_path, sha256_hash FROM evidence WHERE case_number = $1 ORDER BY created_at ASC',
           [evidence.case_number]
@@ -1266,6 +1274,33 @@ async function streamEvidence(req, res) {
         targetFileName = attList[idx].file_name;
         targetMimeType = attList[idx].mime_type;
         targetSha256 = attList[idx].sha256_hash;
+      }
+    } else if (parsedAttachments.length > 0 && parsedAttachments[0].storage_path) {
+      targetStoragePath = parsedAttachments[0].storage_path;
+      targetFileName = parsedAttachments[0].file_name || targetFileName;
+      targetMimeType = parsedAttachments[0].mime_type || targetMimeType;
+      targetSha256 = parsedAttachments[0].sha256_hash || targetSha256;
+    }
+
+    // Infer MIME type from file extension if missing or generic
+    if (!targetMimeType || targetMimeType === 'application/octet-stream') {
+      const ext = path.extname(targetFileName || '').toLowerCase();
+      const mimeMap = {
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.png': 'image/png',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+        '.mp4': 'video/mp4',
+        '.webm': 'video/webm',
+        '.mov': 'video/quicktime',
+        '.avi': 'video/x-msvideo',
+        '.pdf': 'application/pdf',
+        '.txt': 'text/plain',
+        '.json': 'application/json',
+      };
+      if (mimeMap[ext]) {
+        targetMimeType = mimeMap[ext];
       }
     }
 
@@ -1300,9 +1335,11 @@ async function streamEvidence(req, res) {
     // 4. Set security, cross-origin framing & watermark headers
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.removeHeader('X-Frame-Options'); // Allow framing under CSP frame-ancestors
 
     res.setHeader('Content-Type', contentType);
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Disposition', `inline; filename="court_view_${targetFileName}"`);
     res.setHeader('X-Watermark-User', req.user.name);
     res.setHeader('X-Watermark-Badge', req.user.badge_id);
@@ -1312,26 +1349,50 @@ async function streamEvidence(req, res) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
 
-    // 5. Log audit trail
-    try {
-      await auditService.logEvent({
-        req,
-        userId: req.user.id,
-        role: req.user.role,
-        action: 'EVIDENCE_VIEWED',
-        evidenceId: evidence.id,
-        metadata: {
-          case_number: evidence.case_number,
-          file_name: evidence.file_name,
-          watermarked: true,
-          viewer_role: req.user.role,
-          viewer_badge: req.user.badge_id,
-        },
-      });
-    } catch (auditErr) {
-      console.error('[Audit Log Error on evidence view]:', auditErr.message);
+    // 5. Log audit trail (skip duplicate logs for mid-video Range seeks)
+    const rangeHeader = req.headers.range;
+    if (!rangeHeader || rangeHeader.startsWith('bytes=0-')) {
+      try {
+        await auditService.logEvent({
+          req,
+          userId: req.user.id,
+          role: req.user.role,
+          action: 'EVIDENCE_VIEWED',
+          evidenceId: evidence.id,
+          metadata: {
+            case_number: evidence.case_number,
+            file_name: targetFileName,
+            watermarked: true,
+            viewer_role: req.user.role,
+            viewer_badge: req.user.badge_id,
+          },
+        });
+      } catch (auditErr) {
+        console.error('[Audit Log Error on evidence view]:', auditErr.message);
+      }
     }
 
+    // 6. Support HTTP Range requests (critical for HTML5 <video> playback & seeking)
+    const totalLength = responseBuffer.length;
+    if (rangeHeader) {
+      const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
+      if (match) {
+        const start = match[1] ? parseInt(match[1], 10) : 0;
+        const end = match[2] ? Math.min(parseInt(match[2], 10), totalLength - 1) : totalLength - 1;
+
+        if (start >= totalLength || end >= totalLength || start > end) {
+          res.setHeader('Content-Range', `bytes */${totalLength}`);
+          return res.status(416).end();
+        }
+
+        const chunk = responseBuffer.subarray(start, end + 1);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${totalLength}`);
+        res.setHeader('Content-Length', chunk.length);
+        return res.status(206).send(chunk);
+      }
+    }
+
+    res.setHeader('Content-Length', totalLength);
     return res.status(200).send(responseBuffer);
   } catch (err) {
     console.error('[Stream Evidence Controller Error]:', err);
