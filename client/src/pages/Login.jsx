@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { wakeBackend } from '../api/axios';
 import SecuraLogo from '../components/SecuraLogo';
 import { LEGAL_LABEL, LEGAL_SHORT_LABEL } from '../config/legalConfig';
 import {
@@ -27,6 +28,10 @@ export default function Login() {
   const { login, getRoleHomePath } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+
+  useEffect(() => {
+    wakeBackend();
+  }, []);
 
   const from = location?.state?.from?.pathname || null;
   const signupSuccessMessage =

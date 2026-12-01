@@ -17,6 +17,15 @@ export function AuthProvider({ children }) {
   }, []);
 
   async function checkAuth() {
+    const savedToken = localStorage.getItem('evidence_vault_token');
+    const savedUser = localStorage.getItem('evidence_vault_user');
+
+    if (!savedToken && !savedUser) {
+      setUser(null);
+      setLoading(false);
+      return;
+    }
+
     try {
       setLoading(true);
       const res = await api.get('/auth/me');
@@ -26,11 +35,15 @@ export function AuthProvider({ children }) {
       } else {
         setUser(null);
         localStorage.removeItem('evidence_vault_user');
+        localStorage.removeItem('evidence_vault_token');
       }
     } catch (err) {
-      setUser(null);
-      localStorage.removeItem('evidence_vault_user');
-      localStorage.removeItem('evidence_vault_token');
+      // Only clear credentials if server explicitly rejected with 401/403
+      if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+        setUser(null);
+        localStorage.removeItem('evidence_vault_user');
+        localStorage.removeItem('evidence_vault_token');
+      }
     } finally {
       setLoading(false);
     }

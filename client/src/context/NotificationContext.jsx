@@ -1,26 +1,36 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { io } from 'socket.io-client';
 import { Bell, CheckCircle2, ShieldAlert, X } from 'lucide-react';
+import { BACKEND_BASE_URL } from '../api/axios';
+import { useAuth } from './AuthContext';
 
 const NotificationContext = createContext(null);
 
 export function NotificationProvider({ children }) {
+  const { user } = useAuth();
   const [socket, setSocket] = useState(null);
   const [notificationCount, setNotificationCount] = useState(0);
   const [notifications, setNotifications] = useState([]);
   const [toast, setToast] = useState(null);
 
   useEffect(() => {
-    // Determine Socket Server URL (falls back to port 5000)
-    const serverUrl = import.meta.env.VITE_API_URL
-      ? import.meta.env.VITE_API_URL.replace(/\/api\/?$/, '')
-      : 'http://localhost:5000';
+    const token = localStorage.getItem('evidence_vault_token');
+    if (!user || !token) {
+      return undefined;
+    }
+
+    // Determine Socket Server URL cleanly via BACKEND_BASE_URL
+    const serverUrl =
+      BACKEND_BASE_URL ||
+      (typeof window !== 'undefined' && window.location.hostname.includes('vercel.app')
+        ? 'https://secur-evidence-vault.onrender.com'
+        : 'http://localhost:5000');
 
     const socketClient = io(serverUrl, {
       withCredentials: true,
-      transports: ['websocket', 'polling'],
-      reconnectionAttempts: 10,
-      reconnectionDelay: 2000,
+      transports: ['polling', 'websocket'],
+      reconnectionAttempts: 5,
+      reconnectionDelay: 3000,
     });
 
     socketClient.on('connect', () => {
@@ -96,8 +106,9 @@ export function NotificationProvider({ children }) {
 
     return () => {
       socketClient.disconnect();
+      setSocket(null);
     };
-  }, []);
+  }, [user?.id]);
 
   // Auto-dismiss toast notification after 5 seconds
   useEffect(() => {

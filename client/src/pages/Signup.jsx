@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import api from '../api/axios';
+import api, { wakeBackend } from '../api/axios';
 import SecuraLogo from '../components/SecuraLogo';
 import { LEGAL_LABEL, LEGAL_SHORT_LABEL } from '../config/legalConfig';
 import {
@@ -41,6 +41,10 @@ const ROLE_DESCRIPTIONS = {
 
 export default function Signup() {
   const navigate = useNavigate();
+
+  useEffect(() => {
+    wakeBackend();
+  }, []);
 
   const [formData, setFormData] = useState({
     name: '',

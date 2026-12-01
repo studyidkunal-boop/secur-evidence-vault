@@ -13,12 +13,18 @@ import axios from 'axios';
  */
 export function getApiBaseUrl(rawUrl = import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL) {
   if (!rawUrl || typeof rawUrl !== 'string') {
+    if (typeof window !== 'undefined' && window.location.hostname.includes('vercel.app')) {
+      return 'https://secur-evidence-vault.onrender.com/api';
+    }
     return '/api';
   }
 
   // Strip trailing slashes and whitespace
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
   if (!trimmed) {
+    if (typeof window !== 'undefined' && window.location.hostname.includes('vercel.app')) {
+      return 'https://secur-evidence-vault.onrender.com/api';
+    }
     return '/api';
   }
 
@@ -78,14 +84,27 @@ export function resolveMediaUrl(path) {
   return `${base}${cleanPath}`;
 }
 
-// API base client with automatic credentials (cookies) handling
+// API base client with automatic credentials (cookies) handling & cold-start resilience
 const api = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true, // Send httpOnly cookies with requests
+  timeout: 65000, // Accommodate Render free-tier cold start wake-up
   headers: {
     'Content-Type': 'application/json',
   },
 });
+
+/**
+ * Lightweight background health ping to wake up Render backend before user submits auth forms
+ */
+let lastWakeAttempt = 0;
+export function wakeBackend() {
+  const now = Date.now();
+  if (now - lastWakeAttempt < 15000) return;
+  lastWakeAttempt = now;
+  const healthUrl = `${API_BASE_URL}/health`;
+  fetch(healthUrl, { method: 'GET', mode: 'cors', cache: 'no-store' }).catch(() => {});
+}
 
 // Request interceptor: attach token from localStorage if available (dual-mode cookie + bearer)
 api.interceptors.request.use(
@@ -106,15 +125,33 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Response interceptor: handle session expiry gracefully
+// Response interceptor: cold-start auto-retry + graceful session expiry handling
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const config = error.config || {};
+    const status = error.response?.status;
+    const isTransient = !error.response || status === 502 || status === 503 || status === 504;
+    const isSafeToRetry =
+      config.method === 'get' ||
+      (typeof config.url === 'string' && config.url.includes('/auth/'));
+
+    if (isTransient && isSafeToRetry && (config.__retryCount || 0) < 3) {
+      config.__retryCount = (config.__retryCount || 0) + 1;
+      await new Promise((resolve) => setTimeout(resolve, 2500 * config.__retryCount));
+      return api(config);
+    }
+
+    if (!error.response) {
+      error.message =
+        'Unable to reach server right now (it may be waking up from sleep). Please wait a few seconds and try again.';
+    }
+
     if (error.response && error.response.status === 401) {
       // Clear local storage if token expired
       localStorage.removeItem('evidence_vault_token');
       localStorage.removeItem('evidence_vault_user');
-      
+
       // Only redirect if on a protected route (avoid disrupting login/signup pages)
       const isPublicPath =
         window.location.pathname === '/login' ||

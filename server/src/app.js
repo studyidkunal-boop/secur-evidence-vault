@@ -18,7 +18,79 @@ if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
 
-// 1. Security Headers via Helmet
+// 1. Dynamic Cross-Origin Resource Sharing (CORS) - MUST run before Helmet, RateLimit, and all routes
+const isOriginAllowed = (origin) => {
+  // Allow requests with no origin (like mobile apps, curl, server-to-server, Postman)
+  if (!origin) return true;
+
+  const cleanOrigin = origin.trim().replace(/\/+$/, '');
+
+  const explicitOrigins = [
+    process.env.CLIENT_ORIGIN,
+    env.CLIENT_ORIGIN,
+    'https://secur-evidence-vault.vercel.app',
+    'http://localhost:5173',
+    'http://localhost:3000',
+  ]
+    .filter(Boolean)
+    .map((o) => o.trim().replace(/\/+$/, ''));
+
+  if (explicitOrigins.includes(cleanOrigin)) {
+    return true;
+  }
+
+  // Allow any *.vercel.app domain (production & preview deployments) and localhost ports
+  const vercelSubdomainRegex = /^https:\/\/([a-zA-Z0-9-]+\.)*vercel\.app$/i;
+  const localhostRegex = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
+  if (vercelSubdomainRegex.test(cleanOrigin) || localhostRegex.test(cleanOrigin)) {
+    return true;
+  }
+
+  return false;
+};
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (isOriginAllowed(origin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin', 'Range'],
+  exposedHeaders: ['Content-Disposition', 'Content-Range', 'Accept-Ranges'],
+  optionsSuccessStatus: 200,
+};
+
+// Explicit preflight & CORS header guarantee on every single response (including 4xx/5xx/429)
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && isOriginAllowed(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      req.headers['access-control-request-headers'] ||
+        'Content-Type, Authorization, X-Requested-With, Accept, Origin, Range'
+    );
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Range, Accept-Ranges');
+    res.setHeader('Vary', 'Origin');
+  }
+  if (req.method === 'OPTIONS') {
+    return res.status(200).end();
+  }
+  next();
+});
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
+
+// Expose helper on app instance for Socket.io and tests
+app.isOriginAllowed = isOriginAllowed;
+
+// 2. Security Headers via Helmet
 // Allow cross-origin framing from Vercel deployments and cross-origin resource loading
 app.use(
   helmet({
@@ -42,68 +114,19 @@ app.use(
   '/uploads',
   (req, res, next) => {
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
     next();
   },
   express.static(uploadsDir)
 );
 
-// 2. Dynamic Cross-Origin Resource Sharing (CORS)
-const isOriginAllowed = (origin) => {
-  // Allow requests with no origin (like mobile apps, curl, server-to-server, Postman)
-  if (!origin) return true;
-
-  const cleanOrigin = origin.trim().replace(/\/+$/, '');
-
-  const explicitOrigins = [
-    process.env.CLIENT_ORIGIN,
-    env.CLIENT_ORIGIN,
-    'https://secur-evidence-vault.vercel.app',
-    'http://localhost:5173',
-    'http://localhost:3000',
-  ]
-    .filter(Boolean)
-    .map((o) => o.trim().replace(/\/+$/, ''));
-
-  if (explicitOrigins.includes(cleanOrigin)) {
-    return true;
-  }
-
-  // Allow any *.vercel.app domain (e.g. preview deployments or production)
-  const vercelSubdomainRegex = /^https:\/\/([a-zA-Z0-9-]+\.)*vercel\.app$/;
-  if (vercelSubdomainRegex.test(cleanOrigin)) {
-    return true;
-  }
-
-  return false;
-};
-
-const corsOptions = {
-  origin: (origin, callback) => {
-    if (isOriginAllowed(origin)) {
-      return callback(null, true);
-    }
-    return callback(null, false);
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
-  exposedHeaders: ['Content-Disposition'],
-  optionsSuccessStatus: 200, // Ensure OPTIONS preflight returns 200
-};
-
-app.use(cors(corsOptions));
-app.options('*', cors(corsOptions));
-
-// Expose helper on app instance for Socket.io and tests
-app.isOriginAllowed = isOriginAllowed;
-
-// 3. Global Rate Limiter
+// 3. Global Rate Limiter (skips health checks and exhibit media streams to avoid thumbnail throttling)
 const globalLimiter = rateLimit({
   windowMs: env.RATE_LIMIT_WINDOW_MS,
-  max: env.RATE_LIMIT_MAX_REQUESTS,
+  max: Math.max(env.RATE_LIMIT_MAX_REQUESTS || 100, 2000),
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.path === '/health' || req.path.endsWith('/stream'),
   message: {
     success: false,
     error: 'Too many requests from this IP. Please try again after 15 minutes.',
